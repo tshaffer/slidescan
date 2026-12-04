@@ -4,7 +4,7 @@ import type { BatchRow, CaptureRow, Db, FileRow, IssueRow } from './db.js';
 import { allRows } from './db.js';
 import type { InventorySummary } from './summary.js';
 
-export const MANIFEST_VERSION = 1;
+export const MANIFEST_VERSION = 2;
 
 /**
  * Writes every report from the database. Reports are outputs only: they are
@@ -77,7 +77,7 @@ export function writeReports(db: Db, summary: InventorySummary, reportsDir: stri
       stem: capture.stem_key,
       sequenceNumber: capture.sequence_number,
       pairingStatus: capture.pairing_status,
-      digitizedAt: primary?.capture_time_raw ?? null,
+      cameraClockTime: primary?.capture_time_raw ?? null,
       cameraModel: primary?.camera_model ?? null,
       shutterCount: primary?.shutter_count ?? null,
       orientation: primary?.orientation ?? null,
@@ -108,11 +108,11 @@ export function writeReports(db: Db, summary: InventorySummary, reportsDir: stri
   write(
     'captures.csv',
     toCsv(
-      ['manifest_version', 'capture_id', 'folder', 'stem', 'sequence_number', 'pairing_status', 'digitized_at', 'camera_model', 'shutter_count', 'orientation',
+      ['manifest_version', 'capture_id', 'folder', 'stem', 'sequence_number', 'pairing_status', 'camera_clock_time', 'camera_model', 'shutter_count', 'orientation',
         'raw_file_id', 'raw_path', 'raw_presence', 'raw_bytes', 'raw_sha256', 'raw_readability',
         'jpeg_file_id', 'jpeg_path', 'jpeg_presence', 'jpeg_bytes', 'jpeg_sha256', 'jpeg_readability', 'open_issues', 'note'],
       manifestCaptures.map((c) => [
-        MANIFEST_VERSION, c.captureId, c.folder, c.stem, c.sequenceNumber, c.pairingStatus, c.digitizedAt, c.cameraModel, c.shutterCount, c.orientation,
+        MANIFEST_VERSION, c.captureId, c.folder, c.stem, c.sequenceNumber, c.pairingStatus, c.cameraClockTime, c.cameraModel, c.shutterCount, c.orientation,
         c.raw?.fileId, c.raw?.relativePath, c.raw?.presence, c.raw?.sizeBytes, c.raw?.sha256, c.raw?.readability,
         c.jpeg?.fileId, c.jpeg?.relativePath, c.jpeg?.presence, c.jpeg?.sizeBytes, c.jpeg?.sha256, c.jpeg?.readability,
         c.openIssues.join(' '), c.note
@@ -222,7 +222,7 @@ export function renderSummaryText(s: InventorySummary): string {
         ? 'no gaps'
         : `${s.cameraSequence.gaps.length} gap(s): ${s.cameraSequence.gaps.slice(0, 10).map((g) => (g.from === g.to ? `${g.from}` : `${g.from}–${g.to}`)).join(', ')}${s.cameraSequence.gaps.length > 10 ? ', …' : ''} (informational)`)
   );
-  lines.push(`  Digitization dates         ${s.digitizationDates.earliest ?? '—'} to ${s.digitizationDates.latest ?? '—'} (scan dates, not photo dates)`);
+  lines.push(`  Camera clock dates         ${s.cameraClockDates.earliest ?? '—'} to ${s.cameraClockDates.latest ?? '—'} (camera clock was wrong: not scan or photo dates)`);
   lines.push('');
   lines.push(`OPEN ISSUES  (errors ${s.openIssuesBySeverity.error}, warnings ${s.openIssuesBySeverity.warning}, info ${s.openIssuesBySeverity.info}; dismissed ${s.dismissedIssues})`);
   const types = Object.entries(s.openIssuesByType);

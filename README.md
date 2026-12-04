@@ -85,9 +85,12 @@ passed, 2 when it completed but found problems, 130 if interrupted.
 - **Capture ≠ photograph.** Scanner jams sometimes captured one slide several
   times. Those are separate, valid captures here; spotting them is the next
   phase's job.
-- **Camera dates are scan dates.** `DateTimeOriginal` is when the slide was
-  digitized (2026), not when the photo was taken. It is recorded as-is and
-  never treated as the photograph's date.
+- **Camera dates are meaningless.** The scans were made December 2–4, 2026,
+  but the camera's clock was about 259 days behind, so `DateTimeOriginal` (and
+  the files' modification times, which come from the same clock) read March
+  18–20, 2026. They are recorded as-is, labeled "camera clock" in reports, and
+  never treated as either the scan date or the photograph's date. They are
+  still useful for comparing the two files of a pair with each other.
 
 ## What is checked
 

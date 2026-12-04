@@ -189,7 +189,7 @@ function showCommand(db: Db, query: string | undefined): number {
       process.stdout.write(
         `  ${f.format ?? 'other'} ${f.relative_path}  [${f.presence}]\n` +
           `      id ${f.file_id}\n      ${formatBytes(f.file_size)}, sha256 ${f.content_hash ?? '—'}\n` +
-          `      ${f.camera_make ?? '?'} ${f.camera_model ?? '?'}, shutter ${f.shutter_count ?? '?'}, digitized ${f.capture_time_raw ?? '?'}, ${f.image_width ?? '?'}×${f.image_height ?? '?'}\n` +
+          `      ${f.camera_make ?? '?'} ${f.camera_model ?? '?'}, shutter ${f.shutter_count ?? '?'}, camera clock ${f.capture_time_raw ?? '?'}, ${f.image_width ?? '?'}×${f.image_height ?? '?'}\n` +
           `      readability ${f.readability_status}${f.readability_detail ? ` (${f.readability_detail})` : ''}; metadata ${f.metadata_status}${f.metadata_detail ? ` (${f.metadata_detail})` : ''}\n`
       );
     }

@@ -2,7 +2,7 @@ import type { BatchRow, CaptureRow, Db, FileRow, IssueRow, RunRow } from './db.j
 import { allRows, oneRow } from './db.js';
 import { findSequenceGaps } from './pairing.js';
 
-export const SUMMARY_VERSION = 1;
+export const SUMMARY_VERSION = 2;
 
 export interface FolderSummary {
   folder: string;
@@ -58,7 +58,7 @@ export interface InventorySummary {
   openIssuesBySeverity: { error: number; warning: number; info: number };
   dismissedIssues: number;
   cameraSequence: { lowest: number | null; highest: number | null; gaps: Array<{ from: number; to: number }> };
-  digitizationDates: { earliest: string | null; latest: string | null };
+  cameraClockDates: { earliest: string | null; latest: string | null };
   readability: Record<string, number>;
   folders: FolderSummary[];
 }
@@ -166,7 +166,7 @@ export function computeSummary(db: Db, runId: string, extra: { directoriesScanne
       highest: sequenceNumbers.length ? Math.max(...sequenceNumbers) : null,
       gaps: findSequenceGaps(sequenceNumbers)
     },
-    digitizationDates: { earliest: captureTimes[0] ?? null, latest: captureTimes[captureTimes.length - 1] ?? null },
+    cameraClockDates: { earliest: captureTimes[0] ?? null, latest: captureTimes[captureTimes.length - 1] ?? null },
     readability: Object.fromEntries(Object.entries(readability).sort()),
     folders
   };
