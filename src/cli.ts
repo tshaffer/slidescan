@@ -6,6 +6,18 @@ import { allRows, oneRow, openDb } from './db.js';
 import { formatBytes, renderSummaryText, writeReports } from './reports.js';
 import { runScan, type ScanProgress } from './scan.js';
 import { computeSummary, latestFinishedRun } from './summary.js';
+import { countByStatus, countFlags, loadFeatureRows, writeContactSheet } from './features/contactSheet.js';
+import { runFeatures, type FeatureProgress } from './features/run.js';
+import { CANDIDATE_GATE, DEFAULT_WINDOW, DETECTOR_VERSION, runNeighbors, THRESHOLDS } from './duplicates/neighbors.js';
+import { writeJamReviewSheet } from './duplicates/jamReview.js';
+import { undoAvailability } from './decisions/decisions.js';
+import { verifySource } from './final/verifySource.js';
+import { writeFinalReport } from './final/report.js';
+import { exportDecisions } from './decisions/export.js';
+import { startReviewServer } from './review/server.js';
+import { FAR_DETECTOR_VERSION, HASH_THRESHOLD, runFarSearch } from './duplicates/collection.js';
+import { importLabels, loadPairs, measureAccuracy, seedKnownLabels, writeCalibrationSheet, writeGroupSheet, type PairRow } from './duplicates/calibration.js';
+import path from 'node:path';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -22,6 +34,29 @@ Commands:
   dismiss <issue-id>   Mark an issue as reviewed; it stays dismissed on later runs.  --note "<text>"
   reopen <issue-id>    Undo a dismissal.
   runs                 List inventory runs.
+
+Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
+  features             Build thumbnails, slide-area detection and image features for every
+                       paired capture. Incremental: current captures are skipped.  --force rebuilds all.
+  contact-sheet        Write the slide-area contact sheet (<reports>/contact-sheets) and
+                       slide-area-exceptions.csv from the stored features.  --count <n> (default 140)
+  neighbors            Compare each capture with the next few in sequence (aligned comparison) and
+                       store suggested repeat pairs. Incremental.  --window <n> (default 4), --force
+  calibration          Write the calibration sheet (<reports>/calibration/calibration.html, with label
+                       buttons), the suggested repeat groups, and accuracy against labels.  --count <n>
+  labels <file.csv>    Import labels downloaded from the calibration or jam-review page, then show accuracy.
+  jam-review           Write the jam review page (<reports>/jam-review/jam-review.html): unlabeled
+                       suggested repeats and 'possible' pairs labeled same slide, with 1:1 crops.
+  rescans              Search the whole collection for the same image more than 4 captures apart
+                       (another batch, turned or flipped): hash candidates, then the same aligned and
+                       film-level checks as neighbors. Incremental.  --threshold <bits> (default 18), --force
+  review               Start the review screen on this computer only (http://127.0.0.1:<port>/).
+                       Stage D: the Duplicates view (jam groups).  --port <n> (default 4510)
+  decisions            Write <reports>/decisions/decisions.csv and .json (every capture, undecided
+                       included) and show counts and an integrity check.
+  final-report         Stage G: re-hash every source file and compare it with the Phase 1 inventory
+                       (read-only; ~135 GB, takes a while), then write <reports>/final/phase2-report.html
+                       with counts by decision and batch.  --quick checks sizes and times only.
 
 Options:
   --root <path>        Source root (default: sourceRoot in slidescan.config.json)
@@ -44,6 +79,12 @@ async function main(): Promise<number> {
       severity: { type: 'string' },
       folder: { type: 'string' },
       note: { type: 'string' },
+      force: { type: 'boolean' },
+      count: { type: 'string' },
+      window: { type: 'string' },
+      port: { type: 'string' },
+      threshold: { type: 'string' },
+      quick: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -71,6 +112,26 @@ async function main(): Promise<number> {
         return setIssueStatus(db, argument, command === 'dismiss' ? 'dismissed' : 'open', values.note);
       case 'runs':
         return runsCommand(db);
+      case 'features':
+        return await featuresCommand(db, config, Number(values.concurrency ?? 3), values.force === true);
+      case 'neighbors':
+        return await neighborsCommand(db, config, Number(values.window ?? DEFAULT_WINDOW), values.force === true);
+      case 'calibration':
+        return await calibrationCommand(db, config, Number(values.count ?? 180));
+      case 'labels':
+        return labelsCommand(db, argument);
+      case 'jam-review':
+        return await jamReviewCommand(db, config);
+      case 'decisions':
+        return decisionsCommand(db, config);
+      case 'rescans':
+        return await rescansCommand(db, config, Number(values.threshold ?? HASH_THRESHOLD), values.force === true);
+      case 'final-report':
+        return await finalReportCommand(db, config, values.quick !== true, Number(values.concurrency ?? 3));
+      case 'review':
+        return await reviewCommand(db, config, Number(values.port ?? 4510));
+      case 'contact-sheet':
+        return await contactSheetCommand(db, config, Number(values.count ?? 140));
       default:
         process.stderr.write(`Unknown command: ${command}\n\n${usage}`);
         return 1;
@@ -218,6 +279,191 @@ function setIssueStatus(db: Db, issueId: string | undefined, status: 'dismissed'
   return 0;
 }
 
+async function featuresCommand(db: Db, config: ReturnType<typeof loadConfig>, concurrency: number, force: boolean): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const cacheDir = path.join(config.reportsDir, 'cache');
+  let stopRequested = false;
+  const onSigint = () => {
+    if (stopRequested) process.exit(130);
+    stopRequested = true;
+    process.stderr.write('\nStopping after the captures in progress… (Ctrl-C again to quit immediately)\n');
+  };
+  process.on('SIGINT', onSigint);
+  const started = Date.now();
+  let lastDraw = 0;
+  const draw = (p: FeatureProgress) => {
+    const now = Date.now();
+    if (process.stderr.isTTY ? now - lastDraw < 250 && p.done < p.total : p.done % 250 !== 0 && p.done < p.total) return;
+    lastDraw = now;
+    const line = `Captures ${p.done}/${p.total}  computed ${p.computed}  already current ${p.skipped}  errors ${p.errors}  ${((now - started) / 1000).toFixed(0)}s`;
+    if (process.stderr.isTTY) process.stderr.write(`\r\x1b[K${line}`);
+    else process.stderr.write(`${line}\n`);
+  };
+  const result = await runFeatures(db, { sourceRoot: config.sourceRoot, cacheDir, concurrency, force, onProgress: draw, shouldStop: () => stopRequested });
+  process.off('SIGINT', onSigint);
+  process.stderr.write('\n');
+  if (result.interrupted) {
+    process.stderr.write('Interrupted. Finished captures are saved; run "features" again to continue.\n');
+    return 130;
+  }
+  const rows = loadFeatureRows(db);
+  process.stdout.write(
+    `Features: ${result.computed} computed, ${result.skipped} already current, ${result.errors} errors, ${result.seconds.toFixed(0)}s` +
+      (result.averageMs ? ` (${result.averageMs} ms per capture of compute)` : '') + '\n' +
+      `Slide area: ${Object.entries(countByStatus(rows)).map(([k, v]) => `${k} ${v}`).join(', ')}\n`
+  );
+  for (const [flag, count] of Object.entries(countFlags(rows)).sort((a, b) => b[1] - a[1])) {
+    process.stdout.write(`  ${String(count).padStart(5)}  ${flag}\n`);
+  }
+  return result.errors ? 2 : 0;
+}
+
+async function contactSheetCommand(db: Db, config: ReturnType<typeof loadConfig>, count: number): Promise<number> {
+  const output = await writeContactSheet(db, config.reportsDir, path.join(config.reportsDir, 'cache'), count);
+  process.stdout.write(`Contact sheet: ${output.count} captures\n  ${output.html}\n${output.pages.map((p) => `  ${p}`).join('\n')}\nExceptions: ${output.exceptionsCsv}\n`);
+  return 0;
+}
+
+async function neighborsCommand(db: Db, config: ReturnType<typeof loadConfig>, window: number, force: boolean): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? Film-level checks read the original JPEGs, read-only.)\n`);
+    return 1;
+  }
+  const started = Date.now();
+  let last = 0;
+  const result = await runNeighbors(db, {
+    sourceRoot: config.sourceRoot,
+    window,
+    force,
+    onProgress: (done, total, verified) => {
+      const now = Date.now();
+      if (now - last < (process.stderr.isTTY ? 1000 : 30000) && done < total) return;
+      last = now;
+      const line = `Pairs ${done}/${total}  film-checked ${verified}  ${((now - started) / 1000).toFixed(0)}s`;
+      process.stderr.write(process.stderr.isTTY ? `\r\x1b[K${line}` : `${line}\n`);
+    }
+  });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Neighbor pairs (window ${window}, detector v${DETECTOR_VERSION}): ${result.pairs}, computed ${result.computed}, already current ${result.skipped}, ${result.seconds.toFixed(0)}s\n` +
+      `Film-level checks: ${result.verified}${result.errors.length ? `, ${result.errors.length} could not be read:\n${result.errors.map((e) => `  ${e}`).join('\n')}` : ''}\n` +
+      `Suggested: repeat ${result.byClass.repeat}, possible ${result.byClass.possible}, similar (same scene) ${result.byClass.similar}, not alike ${result.byClass.different}\n` +
+      'Suggestions only: nothing is marked duplicate until you decide.\n'
+  );
+  return result.errors.length ? 2 : 0;
+}
+
+async function calibrationCommand(db: Db, config: ReturnType<typeof loadConfig>, count: number): Promise<number> {
+  const cacheDir = path.join(config.reportsDir, 'cache');
+  const sheet = await writeCalibrationSheet(db, config.reportsDir, cacheDir, count);
+  const groups = await writeGroupSheet(db, config.reportsDir, cacheDir);
+  process.stdout.write(
+    `Calibration sheet: ${sheet.count} pairs\n  ${sheet.html}\n  ${sheet.csv}\n` +
+      `Suggested repeat groups: ${groups.groups} groups, ${groups.captures} captures\n  ${groups.html}\n  ${groups.csv}\n\n`
+  );
+  printAccuracy(db);
+  return 0;
+}
+
+async function jamReviewCommand(db: Db, config: ReturnType<typeof loadConfig>): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? The 1:1 crops read the original JPEGs, read-only.)\n`);
+    return 1;
+  }
+  const sheet = await writeJamReviewSheet(db, config.reportsDir, path.join(config.reportsDir, 'cache'), config.sourceRoot);
+  process.stdout.write(`Jam review: ${sheet.count} pairs\n  ${sheet.html}\n`);
+  return 0;
+}
+
+async function rescansCommand(db: Db, config: ReturnType<typeof loadConfig>, threshold: number, force: boolean): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? Film-level checks read the original JPEGs, read-only.)\n`);
+    return 1;
+  }
+  const started = Date.now();
+  let last = 0;
+  const result = await runFarSearch(db, {
+    sourceRoot: config.sourceRoot,
+    threshold,
+    force,
+    onProgress: (done, total, verified) => {
+      const now = Date.now();
+      if (now - last < (process.stderr.isTTY ? 1000 : 30000) && done < total) return;
+      last = now;
+      const line = `Candidates ${done}/${total}  film-checked ${verified}  ${((now - started) / 1000).toFixed(0)}s`;
+      process.stderr.write(process.stderr.isTTY ? `\r\x1b[K${line}` : `${line}\n`);
+    }
+  });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Collection-wide search (detector v${FAR_DETECTOR_VERSION}, hash within ${threshold} bits, more than 4 apart): ${result.captures} captures, ` +
+      `${result.candidates} candidate pairs, computed ${result.computed}, already current ${result.skipped}, ${result.seconds.toFixed(0)}s\n` +
+      `Film-level checks: ${result.verified}${result.errors.length ? `, ${result.errors.length} could not be read:\n${result.errors.map((e) => `  ${e}`).join('\n')}` : ''}\n` +
+      `Suggested: rescan (same film) ${result.byClass.rescan}, possible (same image) ${result.byClass.possible}, similar ${result.byClass.similar}, not alike ${result.byClass.different}\n` +
+      'Suggestions only: nothing is marked duplicate until you decide.\n'
+  );
+  return result.errors.length ? 2 : 0;
+}
+
+async function reviewCommand(db: Db, config: ReturnType<typeof loadConfig>, port: number): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? Full-resolution review images are read from the original JPEGs, read-only.)\n`);
+    return 1;
+  }
+  const server = await startReviewServer({ db, cacheDir: path.join(config.reportsDir, 'cache'), sourceRoot: config.sourceRoot, port });
+  process.stdout.write(`Review screen: ${server.url}\nOpen it in Chrome. Every key press is saved immediately. Press Ctrl-C here to stop.\n`);
+  await new Promise<void>((resolve) => {
+    const stop = () => resolve();
+    process.once('SIGINT', stop);
+    process.once('SIGTERM', stop);
+  });
+  await server.close();
+  process.stdout.write('Review screen stopped.\n');
+  return 0;
+}
+
+function decisionsCommand(db: Db, config: ReturnType<typeof loadConfig>): number {
+  const result = exportDecisions(db, config.reportsDir);
+  const { canUndo, canRedo } = undoAvailability(db);
+  process.stdout.write(
+    `Decisions: ${Object.entries(result.counts).map(([d, n]) => `${d} ${n}`).join(', ')}\n` +
+      `Undo available: ${canUndo ? 'yes' : 'no'}, redo: ${canRedo ? 'yes' : 'no'}\n` +
+      `Integrity: ${result.problems.length ? `${result.problems.length} problem(s)\n${result.problems.map((p) => `  ${p}`).join('\n')}` : 'ok'}\n` +
+      `  ${result.csv}\n  ${result.json}\n`
+  );
+  return result.problems.length ? 2 : 0;
+}
+
+function labelsCommand(db: Db, file: string | undefined): number {
+  if (!file || !fs.existsSync(file)) {
+    process.stderr.write('Usage: pnpm inventory labels <labels.csv>\n');
+    return 1;
+  }
+  seedKnownLabels(db);
+  const result = importLabels(db, fs.readFileSync(file, 'utf8'));
+  process.stdout.write(`Labels imported: ${result.imported}${result.skipped ? `, skipped ${result.skipped} (unknown pair or label)` : ''}\n\n`);
+  printAccuracy(db);
+  return 0;
+}
+
+function printAccuracy(db: Db): void {
+  seedKnownLabels(db);
+  const pairs = loadPairs(db);
+  const accuracy = measureAccuracy(pairs);
+  const describe = (p: PairRow) => `    ${p.batch_a}/${p.stem_a} ↔ ${p.batch_b}/${p.stem_b}  film ${p.film === null ? '—' : p.film.toFixed(2)} detail ${p.detail.toFixed(2)} peak ${p.peak.toFixed(2)} corr ${p.ncc.toFixed(2)}  (${p.label_source})`;
+  process.stdout.write(
+    `Detector v${DETECTOR_VERSION}: film check when peak ≥ ${CANDIDATE_GATE.peak} or corr ≥ ${CANDIDATE_GATE.ncc} or detail ≥ ${CANDIDATE_GATE.detail}; ` +
+      `repeat = film ≥ ${THRESHOLDS.repeat.film}; possible = film ≥ ${THRESHOLDS.possible.film} or peak ≥ ${THRESHOLDS.possible.peak}; otherwise similar\n` +
+      `Labeled pairs: ${accuracy.labeled} (same slide ${accuracy.sameSlide}, different ${accuracy.different}, unsure ${accuracy.unsure})\n` +
+      `False positives (labeled different, suggested repeat): ${accuracy.falsePositives.length}\n${accuracy.falsePositives.map(describe).join('\n')}${accuracy.falsePositives.length ? '\n' : ''}` +
+      `Missed (labeled same slide, suggested similar or not alike): ${accuracy.missed.length}\n${accuracy.missed.map(describe).join('\n')}${accuracy.missed.length ? '\n' : ''}` +
+      `Same slide but only "possible" (found, goes to review): ${accuracy.sentToReview.length}\n`
+  );
+}
+
 function runsCommand(db: Db): number {
   for (const run of allRows<RunRow>(db, 'SELECT * FROM runs ORDER BY started_at')) {
     process.stdout.write(
@@ -234,3 +480,35 @@ main().then(
     process.exit(1);
   }
 );
+
+async function finalReportCommand(db: Db, config: ReturnType<typeof loadConfig>, hash: boolean, concurrency: number): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? Verification reads every source file, read-only.)\n`);
+    return 1;
+  }
+  process.stderr.write(`Verifying ${config.sourceRoot} against the Phase 1 inventory${hash ? ' (re-hashing every file)' : ' (sizes and times only)'}\n`);
+  const started = Date.now();
+  let last = 0;
+  const verification = await verifySource(db, config.sourceRoot, {
+    hash,
+    concurrency,
+    excludeDirs: config.excludeDirs,
+    onProgress: (done, total, bytes) => {
+      if (Date.now() - last < 1000 && done !== total) return;
+      last = Date.now();
+      const rate = bytes / 1e6 / Math.max(1, (Date.now() - started) / 1000);
+      process.stderr.write(`\r  ${done}/${total} files, ${(bytes / 1e9).toFixed(1)} GB, ${rate.toFixed(0)} MB/s   `);
+    }
+  });
+  if (hash) process.stderr.write('\n');
+  const s = writeFinalReport(db, config.reportsDir, verification);
+  const v = verification;
+  process.stdout.write(
+    `Source: ${v.ok ? 'unchanged' : 'PROBLEMS'} (${v.filesFound} files; missing ${v.missing.length}, changed ${v.changed.length}, ` +
+      `not in inventory ${v.unexpected.length}, unreadable ${v.unreadable.length}; ${v.hashed ? `${v.filesHashed} re-hashed` : 'not re-hashed'})\n` +
+      `Folders changed since the inventory: ${v.foldersChanged.length}; hidden macOS files changed: ${v.hiddenChanged.length}\n` +
+      `Decisions: ${Object.entries(s.counts).map(([d, k]) => `${d} ${k}`).join(', ')}\n` +
+      `${s.readyForPhase3 ? 'Ready for Phase 3.' : 'Not ready for Phase 3.'}\n  ${s.files.report}\n`
+  );
+  return s.readyForPhase3 ? 0 : 2;
+}

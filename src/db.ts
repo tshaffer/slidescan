@@ -100,6 +100,199 @@ const migrations: string[] = [
     last_seen_run TEXT NOT NULL,
     resolved_run TEXT
   );
+  `,
+  // Phase 2, stage A: per-capture image features. Keyed by capture id, valid for
+  // one JPEG content hash and one feature_version; rebuilt when either changes.
+  `
+  CREATE TABLE capture_features (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    jpeg_file_id TEXT NOT NULL REFERENCES files(file_id),
+    jpeg_sha256 TEXT NOT NULL,
+    feature_version INTEGER NOT NULL,
+    status TEXT NOT NULL,              -- 'ok' | 'low-confidence' | 'failed' (slide area) | 'error' (could not process)
+    flags_json TEXT NOT NULL,          -- advisory reasons, never grounds for rejection
+    error TEXT,
+    original_width INTEGER,
+    original_height INTEGER,
+    thumb_path TEXT,                   -- relative to the cache folder
+    thumb_width INTEGER,
+    thumb_height INTEGER,
+    crop_path TEXT,
+    corners_json TEXT,                 -- slide corners in full-resolution pixels: TL, TR, BR, BL
+    angle REAL,                        -- degrees in (-45, 45]
+    slide_width REAL,                  -- full-resolution pixels, along the slide's own axes
+    slide_height REAL,
+    aspect REAL,
+    portrait INTEGER,
+    area_fraction REAL,
+    fill_ratio REAL,
+    edge_support_json TEXT,
+    touches_frame_json TEXT,
+    background_level INTEGER,
+    normalized BLOB,                   -- 256x256 grayscale, deskewed slide
+    phash8 BLOB,                       -- 8 orientations x 8 bytes
+    mean_luma REAL,
+    contrast REAL,
+    saturation REAL,
+    sharpness REAL,
+    clipped_shadows_pct REAL,
+    clipped_highlights_pct REAL,
+    compute_ms INTEGER,
+    computed_at TEXT NOT NULL
+  );
+  CREATE INDEX capture_features_sha ON capture_features(jpeg_sha256);
+  `,
+  // Phase 2, stage B: aligned comparison of neighboring captures. Rows are kept per
+  // detector_version, so results from an earlier detector stay available for comparison.
+  // Scores are suggestions only; human labels and decisions live in their own tables.
+  `
+  CREATE TABLE pair_scores (
+    capture_a TEXT NOT NULL REFERENCES captures(capture_id),   -- earlier in sequence
+    capture_b TEXT NOT NULL REFERENCES captures(capture_id),
+    detector_version INTEGER NOT NULL,
+    sequence_gap INTEGER NOT NULL,     -- 1 = next capture
+    jpeg_sha256_a TEXT NOT NULL,
+    jpeg_sha256_b TEXT NOT NULL,
+    feature_version INTEGER NOT NULL,
+    orientation TEXT NOT NULL,         -- how B was turned to match A ('r0' = as captured)
+    hash_distance INTEGER NOT NULL,    -- pHash bits differing (0-64) in that orientation
+    rotation REAL NOT NULL,            -- extra rotation of B, degrees
+    dx REAL NOT NULL,                  -- shift of B, share of the slide width
+    dy REAL NOT NULL,
+    peak REAL NOT NULL,                -- phase-correlation peak
+    ncc REAL NOT NULL,                 -- image correlation on the overlap
+    detail REAL NOT NULL,              -- fine-detail (grain, dust) correlation
+    overlap REAL NOT NULL,
+    class TEXT NOT NULL,               -- 'repeat' | 'possible' | 'different' (suggestion)
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (capture_a, capture_b, detector_version)
+  );
+  CREATE INDEX pair_scores_b ON pair_scores(capture_b);
+
+  -- Calibration labels from the user: never written by detection.
+  CREATE TABLE calibration_labels (
+    capture_a TEXT NOT NULL REFERENCES captures(capture_id),
+    capture_b TEXT NOT NULL REFERENCES captures(capture_id),
+    label TEXT NOT NULL,               -- 'same-slide' | 'different' | 'unsure'
+    note TEXT,
+    source TEXT NOT NULL,              -- 'user' | 'known' (documented known pairs)
+    labeled_at TEXT NOT NULL,
+    PRIMARY KEY (capture_a, capture_b)
+  );
+  `,
+  // Detector v2: film-level verification at high resolution (grain, dust), and the
+  // 'similar' class (same scene, different photograph).
+  `
+  ALTER TABLE pair_scores ADD COLUMN coarse_tiles REAL;   -- share of matching tiles at 256 px
+  ALTER TABLE pair_scores ADD COLUMN film REAL;           -- fine-detail correlation at 1024 px (NULL = not a candidate)
+  ALTER TABLE pair_scores ADD COLUMN film_tiles REAL;     -- share of matching tiles at 1024 px
+  `,
+  // Phase 2, stage C: the user's decisions. An append-only log of actions and events;
+  // the current state tables are updated in the same transaction. Nothing here is
+  // written by detection, and nothing references detection rows.
+  `
+  CREATE TABLE review_sessions (
+    session_id TEXT PRIMARY KEY,
+    started_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    activity INTEGER NOT NULL DEFAULT 0,   -- increases with each save, so the latest session is unambiguous
+    last_view TEXT,
+    last_capture_id TEXT,
+    filters_json TEXT
+  );
+
+  -- One row per user action (one keystroke may change several captures).
+  CREATE TABLE decision_actions (
+    action_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL UNIQUE,       -- order of actions
+    kind TEXT NOT NULL,                -- 'do' | 'undo' | 'redo'
+    target_action_id TEXT REFERENCES decision_actions(action_id),  -- for undo / redo
+    label TEXT,                        -- e.g. 'keeper chosen in group'
+    session_id TEXT REFERENCES review_sessions(session_id),
+    created_at TEXT NOT NULL
+  );
+
+  CREATE TABLE decision_events (
+    event_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL REFERENCES decision_actions(action_id),
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    decision TEXT NOT NULL,            -- 'keep' | 'reject' | 'duplicate' | 'needs-review' | 'undecided'
+    duplicate_of TEXT REFERENCES captures(capture_id),
+    reason TEXT,
+    note TEXT,
+    prev_decision TEXT NOT NULL,       -- state before this event, so undo needs no replay
+    prev_duplicate_of TEXT,
+    prev_reason TEXT,
+    prev_note TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX decision_events_action ON decision_events(action_id);
+  CREATE INDEX decision_events_capture ON decision_events(capture_id);
+
+  -- Current state. A capture with no row is undecided.
+  CREATE TABLE capture_decisions (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    decision TEXT NOT NULL,
+    duplicate_of TEXT REFERENCES captures(capture_id),
+    reason TEXT,
+    note TEXT,
+    event_id TEXT NOT NULL REFERENCES decision_events(event_id),
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX capture_decisions_duplicate_of ON capture_decisions(duplicate_of);
+
+  -- "Not the same slide" (and its reversal), logged like decisions so undo covers it.
+  CREATE TABLE verdict_events (
+    event_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL REFERENCES decision_actions(action_id),
+    capture_a TEXT NOT NULL REFERENCES captures(capture_id),   -- the smaller id
+    capture_b TEXT NOT NULL REFERENCES captures(capture_id),
+    verdict TEXT,                      -- 'same-slide' | 'not-same-slide' | 'keep-both' | NULL (cleared)
+    prev_verdict TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX verdict_events_action ON verdict_events(action_id);
+
+  CREATE TABLE relation_verdicts (
+    capture_a TEXT NOT NULL REFERENCES captures(capture_id),
+    capture_b TEXT NOT NULL REFERENCES captures(capture_id),
+    verdict TEXT NOT NULL,
+    event_id TEXT NOT NULL REFERENCES verdict_events(event_id),
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (capture_a, capture_b)
+  );
+  `,
+  // Phase 2, stage F: collection-wide search. Pairs more than the neighbor window apart
+  // whose hashes are close in some orientation, verified like neighbor pairs. Kept per
+  // detector_version; suggestions only.
+  `
+  CREATE TABLE far_pairs (
+    capture_a TEXT NOT NULL REFERENCES captures(capture_id),   -- earlier in sequence
+    capture_b TEXT NOT NULL REFERENCES captures(capture_id),
+    detector_version INTEGER NOT NULL,
+    sequence_gap INTEGER NOT NULL,
+    same_batch INTEGER NOT NULL,
+    jpeg_sha256_a TEXT NOT NULL,
+    jpeg_sha256_b TEXT NOT NULL,
+    feature_version INTEGER NOT NULL,
+    orientation TEXT NOT NULL,         -- how B was turned to match A
+    hash_distance INTEGER NOT NULL,
+    rotation REAL NOT NULL,
+    dx REAL NOT NULL,
+    dy REAL NOT NULL,
+    peak REAL NOT NULL,
+    ncc REAL NOT NULL,
+    detail REAL NOT NULL,
+    overlap REAL NOT NULL,
+    coarse_tiles REAL,
+    film REAL,                         -- NULL = did not pass the coarse gate
+    film_tiles REAL,
+    class TEXT NOT NULL,               -- 'rescan' | 'possible' | 'similar' | 'different'
+    computed_at TEXT NOT NULL,
+    PRIMARY KEY (capture_a, capture_b, detector_version)
+  );
+  CREATE INDEX far_pairs_b ON far_pairs(capture_b);
+  CREATE INDEX far_pairs_class ON far_pairs(detector_version, class);
   `
 ];
 

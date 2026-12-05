@@ -9,3 +9,6 @@ export const newIssueId = (): string => `iss_${randomUUID()}`;
 /** Run ids sort by start time. */
 export const newRunId = (now: Date = new Date()): string =>
   `run_${now.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z')}_${randomUUID().slice(0, 8)}`;
+export const newSessionId = (): string => `ses_${randomUUID()}`;
+export const newActionId = (): string => `act_${randomUUID()}`;
+export const newEventId = (): string => `dev_${randomUUID()}`;

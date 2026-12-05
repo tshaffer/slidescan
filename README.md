@@ -72,7 +72,45 @@ passed, 2 when it completed but found problems, 130 if interrupted.
   `possible-relocation` warning naming the byte-identical match. Nothing is
   merged automatically.
 
-## Concepts
+## Phase 2: duplicate detection and visual culling (in progress)
+
+Design: [docs/PHASE2_DESIGN.md](docs/PHASE2_DESIGN.md). Stage A (cache and
+slide-area detection) and Stage B (neighbor duplicate detection and
+calibration) are implemented:
+
+```bash
+pnpm inventory features        # thumbnails, slide boundary, deskewed crop, hashes, quality measures
+pnpm inventory contact-sheet   # contact sheet of ~140 representative captures + slide-area-exceptions.csv
+pnpm inventory neighbors       # compare each capture with the next 4: aligned, then film-level (grain, dust)
+pnpm inventory calibration     # calibration sheet with label buttons, suggested repeat groups, accuracy
+pnpm inventory labels <file>   # import labels downloaded from the calibration sheet, show accuracy
+pnpm inventory jam-review      # jam review page: unconfirmed repeats/possibles with 1:1 crops
+pnpm inventory review          # review screen at http://127.0.0.1:4510/ (Duplicates, Grid, Loupe)
+pnpm inventory decisions       # export decisions.csv/.json (every capture) and check integrity
+pnpm inventory rescans         # collection-wide search for the same slide scanned again (any distance apart)
+pnpm inventory final-report    # re-hash every source file against the inventory, write reports/final/phase2-report.html
+```
+
+- Neighbor pairs are suggestions only: `repeat` (same film exposed again),
+  `possible` (needs a look), `similar` (same scene, different photograph) or
+  not alike. Nothing is marked Duplicate until a person decides (Stage C+).
+- Results are stored per `detector_version` in `pair_scores`; earlier versions
+  are kept for comparison. Labels (`calibration_labels`) are never changed by
+  detection.
+- The film-level check reads the original JPEGs read-only (needs the scan
+  drive) and refuses a JPEG whose hash no longer matches its features.
+
+- Everything goes in `<reportsDir>/cache` (thumbnails, crops) and the database
+  table `capture_features`. The command refuses a cache folder inside the
+  source root, and originals are only ever opened read-only.
+- Features are keyed by the JPEG's SHA-256 and a feature version: unchanged
+  captures are skipped, a changed JPEG is refused until `scan` has recorded it,
+  and Ctrl-C keeps finished captures.
+- Slide-area status is `ok`, `low-confidence` (with reasons) or `failed`
+  (e.g. a possibly blank frame). Flags and quality measures are advisory and
+  never reject anything.
+
+
 
 - **Folder (batch).** Each folder that directly contains files, e.g. `T001` or
   `TBatch-3`. Folders are scanning batches (provenance), not albums.
