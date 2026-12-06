@@ -6,7 +6,7 @@
   "type": "module",
   "scripts": {
     "inventory": "node --no-warnings=ExperimentalWarning --import tsx src/cli.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/review/client/tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p src/review/client/tsconfig.json && tsc -p src/cull/client/tsconfig.json",
     "test": "node --no-warnings=ExperimentalWarning --import tsx --test test/*.test.ts"
   },
   "dependencies": {

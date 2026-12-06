@@ -21,6 +21,9 @@ import { exportDecisions } from './decisions/export.js';
 import { startReviewServer } from './review/server.js';
 import { buildExceptionsReport, writeExceptionsReport } from './process/exceptionsReport.js';
 import { checkOutputs, manifestSummary, qcSummary, writeManifest, writeManifestCheck, writePhase3Report, writeQcReport } from './process/stageE.js';
+import { dustSummary, runDustCheck } from './dust/dustCheck.js';
+import { startCullServer } from './cull/server.js';
+import { writeCullReport } from './cull/report.js';
 import { FAR_DETECTOR_VERSION, HASH_THRESHOLD, runFarSearch } from './duplicates/collection.js';
 import { importLabels, loadPairs, measureAccuracy, seedKnownLabels, writeCalibrationSheet, writeGroupSheet, type PairRow } from './duplicates/calibration.js';
 import path from 'node:path';
@@ -82,6 +85,15 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        re-hash of the source, and <reports>/final/phase3-report.html.
                        --storage-root <id> (default slides); --exclude <folder,...> leaves source folders
                        not yet inventoried out of the source check (e.g. TAaron-1).
+  cull                 Culling screen (http://127.0.0.1:<port>/cull): Grid, Loupe and Full screen over the
+                       processed slides kept in Phase 2. Keep / Discard / Pending (tone, cleanup) by key;
+                       nothing is moved or deleted.  --port <n> (default 4510)
+  cull-report          Write <reports>/cull/ (cull.csv, cull.html): every slide's culling state and counts.
+  dust-check           Read-only: is some dust on the scanning rig (sensor, SlideSnap) rather than on the
+                       slides? Stacks the camera JPEGs in camera-frame position, in runs of consecutive
+                       captures, and confirms fixed spots at full size: <reports>/dust/dust.html.
+                       --window <n> captures per run (default 300); --exclude <folder,...>;
+                       --null-test shifts every capture at random first (calibration: what's found then is noise)
   final-report         Stage G: re-hash every source file and compare it with the Phase 1 inventory
                        (read-only; ~135 GB, takes a while), then write <reports>/final/phase2-report.html
                        with counts by decision and batch.  --quick checks sizes and times only.
@@ -116,6 +128,7 @@ async function main(): Promise<number> {
       'storage-root': { type: 'string' },
       exclude: { type: 'string' },
       limit: { type: 'string' },
+      'null-test': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -171,6 +184,12 @@ async function main(): Promise<number> {
         return await processQcCommand(db, config);
       case 'process-final':
         return await processFinalCommand(db, config, values['storage-root'] ?? 'slides', (values.exclude ?? '').split(',').map((x) => x.trim()).filter(Boolean), Number(values.concurrency ?? 3));
+      case 'cull':
+        return await cullCommand(db, config, Number(values.port ?? 4510));
+      case 'cull-report':
+        return cullReportCommand(db, config);
+      case 'dust-check':
+        return await dustCheckCommand(db, config, Number(values.window ?? 300), (values.exclude ?? '').split(',').map((x) => x.trim()).filter(Boolean), Number(values.concurrency ?? 4), values['null-test'] === true);
       case 'final-report':
         return await finalReportCommand(db, config, values.quick !== true, Number(values.concurrency ?? 3));
       case 'review':
@@ -739,4 +758,47 @@ async function processFinalCommand(db: Db, config: ReturnType<typeof loadConfig>
       `${r.readyForImport ? 'Ready for the Tedography import.' : 'Not ready for the Tedography import.'}\n  ${r.html}\n`
   );
   return r.readyForImport ? 0 : 2;
+}
+
+async function dustCheckCommand(db: Db, config: ReturnType<typeof loadConfig>, window: number, exclude: string[], concurrency: number, nullTest: boolean): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const base = { sourceRoot: config.sourceRoot, reportsDir: config.reportsDir, window, exclude, concurrency };
+  let noiseFloor: number | undefined;
+  if (!nullTest) {
+    // Calibration first: the same check with every capture shifted at random. Whatever it
+    // finds is noise, and the deepest of it is the floor real spots must exceed.
+    process.stderr.write('Null test (calibration):\n');
+    const n = await runDustCheck(db, { ...base, nullTest: true, writeReport: false, onProgress: progress() });
+    noiseFloor = Math.max(0, ...n.spots.map((s) => s.maxDepth));
+    process.stderr.write(`\nNoise floor ${(noiseFloor * 100).toFixed(1)}%. Real check:\n`);
+  }
+  const r = await runDustCheck(db, { ...base, nullTest, noiseFloor, onProgress: progress() });
+  process.stderr.write('\n');
+  process.stdout.write(`${dustSummary(r)}\n  ${r.html}\n`);
+  return 0;
+}
+
+async function cullCommand(db: Db, config: ReturnType<typeof loadConfig>, port: number): Promise<number> {
+  if (!fs.existsSync(config.processedDir)) {
+    process.stderr.write(`Processed folder not found: ${config.processedDir}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const server = await startCullServer({ db, cacheDir: path.join(config.reportsDir, 'cache'), sourceRoot: config.sourceRoot, processedDir: config.processedDir, port });
+  process.stdout.write(`Culling screen: ${server.url}\nOpen it in Chrome. Every key press is saved immediately. Press Ctrl-C here to stop.\n`);
+  await new Promise<void>((resolve) => {
+    process.once('SIGINT', () => resolve());
+    process.once('SIGTERM', () => resolve());
+  });
+  await server.close();
+  process.stdout.write('Culling screen stopped.\n');
+  return 0;
+}
+
+function cullReportCommand(db: Db, config: ReturnType<typeof loadConfig>): number {
+  const r = writeCullReport(db, config.reportsDir);
+  process.stdout.write(`${r.summary}\n  ${r.html}\n`);
+  return 0;
 }

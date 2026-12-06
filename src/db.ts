@@ -360,6 +360,49 @@ const migrations: string[] = [
     processor_version INTEGER NOT NULL,
     rendered_at TEXT NOT NULL
   );
+  `,
+  // Culling (after Phase 3): import / discard / pending for each kept, processed slide.
+  // Its own action log, so its undo never touches Phase 2 or Phase 3 decisions.
+  `
+  CREATE TABLE cull_actions (
+    action_id TEXT PRIMARY KEY,
+    seq INTEGER NOT NULL UNIQUE,
+    kind TEXT NOT NULL,                -- 'do' | 'undo' | 'redo'
+    target_action_id TEXT REFERENCES cull_actions(action_id),
+    label TEXT,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE cull_events (
+    event_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL REFERENCES cull_actions(action_id),
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    status TEXT NOT NULL,              -- 'unreviewed' | 'keep' | 'discard' | 'pending'
+    tone INTEGER NOT NULL,             -- pending: import if exposure / lighting / contrast can be improved
+    cleanup INTEGER NOT NULL,          -- pending: import if dust / scratches / pitting can be corrected
+    prev_status TEXT NOT NULL,
+    prev_tone INTEGER NOT NULL,
+    prev_cleanup INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX cull_events_action ON cull_events(action_id);
+  CREATE INDEX cull_events_capture ON cull_events(capture_id);
+  -- Current state; a slide with no row is not reviewed.
+  CREATE TABLE cull_state (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    status TEXT NOT NULL,
+    tone INTEGER NOT NULL,
+    cleanup INTEGER NOT NULL,
+    event_id TEXT NOT NULL REFERENCES cull_events(event_id),
+    updated_at TEXT NOT NULL
+  );
+  -- Where the culling screen was left (one row).
+  CREATE TABLE cull_place (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    view TEXT,
+    capture_id TEXT,
+    filters_json TEXT,
+    updated_at TEXT NOT NULL
+  );
   `
 ];
 
