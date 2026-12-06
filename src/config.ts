@@ -6,9 +6,13 @@ import { fileURLToPath } from 'node:url';
 export interface Config {
   sourceRoot: string;
   reportsDir: string;
+  /** Phase 3 processed images (approved: outside the scan folders, configurable). Not written in Stage A. */
+  processedDir: string;
   dbPath: string;
   excludeDirs: string[];
 }
+
+export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slide Processed';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -22,7 +26,7 @@ export function expandHome(value: string): string {
  */
 export function loadConfig(flags: { root?: string; reports?: string; db?: string; config?: string }): Config {
   const configPath = flags.config ? path.resolve(flags.config) : path.join(projectDir, 'slidescan.config.json');
-  let fileConfig: { sourceRoot?: string; reportsDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
+  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
   if (fs.existsSync(configPath)) {
     fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as typeof fileConfig;
   }
@@ -46,5 +50,11 @@ export function loadConfig(flags: { root?: string; reports?: string; db?: string
     if (inside(output, resolvedRoot)) excludeDirs.push(output);
   }
 
-  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, dbPath, excludeDirs };
+  // Processed images never go inside the scans, and the scans are never inside the processed folder.
+  const processedDir = path.resolve(expandHome(fileConfig.processedDir ?? DEFAULT_PROCESSED_DIR));
+  if (inside(processedDir, resolvedRoot) || inside(resolvedRoot, processedDir)) {
+    throw new Error(`processedDir (${processedDir}) must be outside the source folder (${resolvedRoot}), and must not contain it.`);
+  }
+
+  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, dbPath, excludeDirs };
 }

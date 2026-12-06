@@ -1,5 +1,6 @@
 {
   "sourceRoot": "/Volumes/ShMedia/Tedography/Slide Scans",
   "reportsDir": "~/src/slidescanReports",
+  "processedDir": "/Volumes/ShMedia/Tedography/Slide Processed",
   "excludeDirs": []
 }

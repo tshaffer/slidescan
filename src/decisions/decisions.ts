@@ -1,6 +1,7 @@
 import type { Db } from '../db.js';
 import { allRows, oneRow, transaction } from '../db.js';
 import { newActionId, newEventId, newSessionId } from '../ids.js';
+import { applyPatch, getSettings, sameSettings, writeSettings, type ProcessSettings, type SettingsPatch } from '../process/settings.js';
 
 /**
  * Stage C: the user's decisions about captures.
@@ -62,6 +63,7 @@ export interface ActionResult {
   kind: 'do' | 'undo' | 'redo';
   changed: DecisionState[];
   verdicts: Array<{ capture_a: string; capture_b: string; verdict: Verdict | null }>;
+  settings: Array<{ capture_id: string; settings: ProcessSettings }>;
 }
 
 export class DecisionError extends Error {}
@@ -103,7 +105,17 @@ const pairKey = (a: string, b: string): [string, string] => (a < b ? [a, b] : [b
 class Plan {
   readonly states = new Map<string, DecisionState>();
   readonly verdicts = new Map<string, { capture_a: string; capture_b: string; verdict: Verdict | null }>();
+  /** Phase 3 processing settings planned in this action. */
+  readonly settings = new Map<string, ProcessSettings>();
   constructor(private readonly db: Db) {}
+
+  getSettings(id: string): ProcessSettings {
+    return this.settings.get(id) ?? getSettings(this.db, id);
+  }
+
+  setSettings(id: string, s: ProcessSettings): void {
+    this.settings.set(id, s);
+  }
 
   get(id: string): DecisionState {
     return this.states.get(id) ?? getDecision(this.db, id);
@@ -202,7 +214,8 @@ function commit(db: Db, plan: Plan, kind: ActionResult['kind'], target: string |
   const now = new Date().toISOString();
   const changed = [...plan.states.values()].filter((s) => !sameState(s, getDecision(db, s.capture_id)));
   const verdicts = [...plan.verdicts.values()].filter((v) => v.verdict !== currentVerdict(db, v.capture_a, v.capture_b));
-  if (!changed.length && !verdicts.length) return null;
+  const settings = [...plan.settings.entries()].filter(([id, st]) => !sameSettings(st, getSettings(db, id))).map(([capture_id, st]) => ({ capture_id, settings: st }));
+  if (!changed.length && !verdicts.length && !settings.length) return null;
   const actionId = newActionId();
   db.prepare('INSERT INTO decision_actions (action_id, seq, kind, target_action_id, label, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
     actionId, nextSeq(db), kind, target, options.label ?? null, options.sessionId ?? null, now
@@ -236,10 +249,17 @@ function commit(db: Db, plan: Plan, kind: ActionResult['kind'], target: string |
          ON CONFLICT(capture_a, capture_b) DO UPDATE SET verdict = excluded.verdict, event_id = excluded.event_id, updated_at = excluded.updated_at`
       ).run(v.capture_a, v.capture_b, v.verdict, eventId, now);
   }
+  for (const { capture_id, settings: st } of settings) {
+    const eventId = newEventId();
+    db.prepare('INSERT INTO settings_events (event_id, action_id, capture_id, settings_json, prev_json, created_at) VALUES (?, ?, ?, ?, ?, ?)').run(
+      eventId, actionId, capture_id, JSON.stringify(st), JSON.stringify(getSettings(db, capture_id)), now
+    );
+    writeSettings(db, capture_id, st, eventId, now);
+  }
   if (options.sessionId) touchSession(db, options.sessionId, now);
   const problems = integrityProblems(db);
   if (problems.length) throw new DecisionError(`Refused: the change would leave inconsistent decisions (${problems[0]})`);
-  return { actionId, kind, changed, verdicts };
+  return { actionId, kind, changed, verdicts, settings };
 }
 
 function run(db: Db, kind: ActionResult['kind'], target: string | null, options: ActionOptions, build: (plan: Plan) => void): ActionResult | null {
@@ -330,6 +350,16 @@ export function keepBoth(db: Db, members: string[], options: ActionOptions = {})
   });
 }
 
+/** Change processing settings for one or more captures as one action (one undo). */
+export function setSettings(db: Db, changes: Array<{ captureId: string; patch: SettingsPatch }>, options: ActionOptions = {}): ActionResult | null {
+  return run(db, 'do', null, { label: changes.length === 1 ? 'processing setting changed' : `processing settings changed for ${changes.length} captures`, ...options }, (plan) => {
+    for (const { captureId, patch } of changes) {
+      assertCaptureId(db, captureId);
+      plan.setSettings(captureId, applyPatch(plan.getSettings(captureId), patch));
+    }
+  });
+}
+
 export function clearVerdict(db: Db, a: string, b: string, options: ActionOptions = {}): ActionResult | null {
   return run(db, 'do', null, { label: 'verdict cleared', ...options }, (plan) => {
     assertCaptureId(db, a);
@@ -389,6 +419,11 @@ function restore(db: Db, actionId: string, which: 'before' | 'after', kind: 'und
     'SELECT capture_a, capture_b, verdict, prev_verdict FROM verdict_events WHERE action_id = ?',
     actionId
   );
+  const settingsEvents = allRows<{ capture_id: string; settings_json: string; prev_json: string }>(
+    db,
+    'SELECT capture_id, settings_json, prev_json FROM settings_events WHERE action_id = ?',
+    actionId
+  );
   const label = oneRow<{ label: string | null }>(db, 'SELECT label FROM decision_actions WHERE action_id = ?', actionId)?.label;
   const result = transaction(db, () => {
     const plan = new Plan(db);
@@ -400,6 +435,7 @@ function restore(db: Db, actionId: string, which: 'before' | 'after', kind: 'und
       );
     }
     for (const v of verdicts) plan.setVerdict(v.capture_a, v.capture_b, which === 'before' ? v.prev_verdict : v.verdict);
+    for (const e of settingsEvents) plan.setSettings(e.capture_id, JSON.parse(which === 'before' ? e.prev_json : e.settings_json) as ProcessSettings);
     return commit(db, plan, kind, actionId, { ...options, label: `${kind}: ${label ?? 'change'}` });
   });
   if (result) return result;
@@ -409,7 +445,7 @@ function restore(db: Db, actionId: string, which: 'before' | 'after', kind: 'und
     db.prepare('INSERT INTO decision_actions (action_id, seq, kind, target_action_id, label, session_id, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)').run(
       id, nextSeq(db), kind, actionId, `${kind}: ${label ?? 'change'}`, options.sessionId ?? null, new Date().toISOString()
     );
-    return { actionId: id, kind, changed: [], verdicts: [] };
+    return { actionId: id, kind, changed: [], verdicts: [], settings: [] };
   });
 }
 

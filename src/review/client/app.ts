@@ -2,8 +2,10 @@
 // Plain TypeScript, bundled by esbuild when the server starts.
 import type { CaptureSummary } from '../captures.js';
 import type { GroupMember, JamGroup } from '../groups.js';
+import { describeOrientation, mirrorShown, turn, type Orientation } from '../../process/orientation.js';
+import { initProcess, leaveProcess, loadProcess, processChanged, processHelp, processKey, processLoaded, renderProcess } from './process.js';
 
-type ViewName = 'duplicates' | 'grid' | 'loupe';
+type ViewName = 'duplicates' | 'grid' | 'loupe' | 'orient' | 'process';
 type DecisionFilter = 'all' | 'undecided' | 'keep' | 'reject' | 'duplicate' | 'needs-review';
 interface Filters {
   decision: DecisionFilter;
@@ -23,6 +25,16 @@ interface ServerState {
   changed?: string[];
   updates?: CaptureSummary[];
   kind?: string | null;
+  settingsChanged?: string[];
+}
+
+interface CalibrationItem {
+  captureId: string;
+  batch: string;
+  stem: string;
+  orientation: Orientation | null;
+  confirmed: boolean;
+  unclear: boolean;
 }
 
 type Overlay =
@@ -68,6 +80,15 @@ let busy = false;
 let message = '';
 let overlay: Overlay = null;
 const reviewLoaded = new Set<string>();
+// Orientation calibration (Phase 3 Stage A): slides shown as scanned, never with the suggestion, so labels stay unbiased.
+let calibration: CalibrationItem[] = [];
+let calibIndex = 0;
+/** Orientations being set, before Enter saves them: the current slide's, or every picked slide's. */
+const drafts = new Map<string, Orientation>();
+/** Slides picked with ⇧-click / ⌘-click: turns and Enter apply to all of them. */
+const picked = new Set<string>();
+/** Where a ⇧-click range starts. */
+let pickAnchor = 0;
 
 const escapeHtml = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
 const group = () => shownGroups()[groupIndex];
@@ -133,7 +154,7 @@ function header(title: string): string {
   const tab = (name: ViewName, label: string, key: string) =>
     `<a href="#" class="tab ${currentView === name ? 'on' : ''}" data-view="${name}">${label} <span class="dim">${key}</span></a>`;
   return `<header>
-    ${tab('duplicates', 'Duplicates', 'J')} ${tab('grid', 'Grid', 'G')} ${tab('loupe', 'Loupe', 'Space')}
+    ${tab('duplicates', 'Duplicates', 'J')} ${tab('grid', 'Grid', 'G')} ${tab('loupe', 'Loupe', 'Space')} ${tab('orient', 'Orient', 'O')} ${tab('process', 'Process', 'P')}
     · ${title}
     · decided ${progress.decided}/${progress.total}
     · <span class="${undoState.canUndo ? '' : 'dim'}">Z undo</span> <span class="${undoState.canRedo ? '' : 'dim'}">⇧Z redo</span>
@@ -147,7 +168,15 @@ function header(title: string): string {
 
 function helpText(): string {
   if (!showHelp) return '';
-  const common = `<b>Views</b>: J jam groups · E rescans · G grid · Space loupe ↔ grid · R turn 180° (display only) · <b>Undo</b>: Z, redo ⇧Z · H hide keys`;
+  if (currentView === 'process') return processHelp();
+  if (currentView === 'orient') {
+    return `<div class="help"><b>Turn the selected slide until it is upright</b>: R 90° clockwise · ⇧R 90° counterclockwise · 2 180° · M mirror (only if text or a known scene reads backwards) · 1 back to as scanned<br>
+      <b>Several at once</b>: ⇧-click a range, ⌘-click to add or remove one; turns and Enter then apply to every picked slide (one undo)<br>
+      Turns are saved when you move on (click, arrows, another view), even without Enter · <b>Esc</b> discards unsaved turns<br>
+      <b>Save</b>: Enter upright as shown (then the next unlabeled slide) · ? can't tell · 0 clear the label · <b>Move</b>: arrows · [ ] previous / next unlabeled<br>
+      <b>Views</b>: J jam groups · G grid · O orient · <b>Undo</b>: Z, redo ⇧Z · H hide keys</div>`;
+  }
+  const common = `<b>Views</b>: J jam groups · E rescans · G grid · O orient · Space loupe ↔ grid · R turn 180° (display only) · <b>Undo</b>: Z, redo ⇧Z · H hide keys`;
   if (currentView === 'duplicates') {
     return `<div class="help"><b>Choose</b>: 1–4 keeper among the panels shown (the rest become its duplicates) · Enter: selected is the keeper ·
       K keep · X reject · D duplicate of the keeper (★) · ? needs review · 0 undecided · N: selected is <i>not the same slide</i> as the rest
@@ -161,8 +190,10 @@ function helpText(): string {
 }
 
 function render(): void {
-  app.classList.toggle('rotated', rotated);
-  if (currentView === 'duplicates') renderDuplicates();
+  app.classList.toggle('rotated', rotated && currentView !== 'orient' && currentView !== 'process');
+  if (currentView === 'process') renderProcess(app);
+  else if (currentView === 'duplicates') renderDuplicates();
+  else if (currentView === 'orient') renderOrient();
   else if (currentView === 'grid') renderGrid();
   else renderLoupe();
   renderOverlay();
@@ -181,7 +212,37 @@ function render(): void {
 
 function switchView(name: ViewName): void {
   if (name === currentView) return;
+  if (currentView === 'process') leaveProcess();
+  if (name === 'process' && !processLoaded()) {
+    currentView = 'process';
+    message = '';
+    render();
+    void loadProcess()
+      .then(() => render())
+      .catch((error: unknown) => {
+        message = error instanceof Error ? error.message : String(error);
+        render();
+      });
+    savePlace();
+    return;
+  }
+  if (currentView === 'orient') {
+    clearPicked();
+    resetDraft(); // turns made here are saved, not lost
+  }
   if (name === 'loupe' && !list.length) refilter();
+  if (name === 'orient' && !calibration.length) {
+    void loadCalibration().then(() => {
+      calibIndex = Math.max(0, calibration.findIndex((c) => !c.confirmed));
+      pickAnchor = calibIndex;
+      resetDraft();
+      currentView = 'orient';
+      message = calibration.length ? '' : 'No calibration sample yet: run process-suggest first.';
+      render();
+    });
+    return;
+  }
+  if (name === 'orient') resetDraft();
   currentView = name;
   zoomView = { zoom: 1, cx: 0.5, cy: 0.5 };
   flicker = false;
@@ -728,6 +789,220 @@ function neighborOptions(c: CaptureSummary): string[] {
   return near.filter((x) => x.decision !== 'reject' && x.decision !== 'duplicate').map((x) => x.captureId);
 }
 
+// ---- Orient (calibration) ----
+
+async function loadCalibration(): Promise<void> {
+  const res = await fetch('/api/orientation-calibration');
+  const data = (await res.json()) as { items?: CalibrationItem[]; error?: string };
+  if (!res.ok) throw new Error(data.error ?? res.statusText);
+  calibration = data.items ?? [];
+  calibIndex = Math.min(calibIndex, Math.max(0, calibration.length - 1));
+}
+
+const calibItem = () => calibration[calibIndex];
+const orientedUrl = (id: string, o: Orientation, size: number) => `/image/oriented/${encodeURIComponent(id)}?o=${o}&s=${size}`;
+const savedOrientation = (c: CalibrationItem): Orientation => (c.confirmed && c.orientation ? c.orientation : 1);
+const shownOrientation = (c: CalibrationItem): Orientation => drafts.get(c.captureId) ?? savedOrientation(c);
+
+/** The slides an action applies to: every picked slide, or else the current one. */
+function targets(): CalibrationItem[] {
+  if (picked.size) return calibration.filter((c) => picked.has(c.captureId));
+  const c = calibItem();
+  return c ? [c] : [];
+}
+
+/**
+ * After moving on: turns made on slides that are no longer picked are saved, never dropped
+ * (as one action, so one Z undoes them). Esc is the way to discard turns.
+ */
+function resetDraft(): void {
+  const changes = [...drafts]
+    .filter(([id]) => !picked.has(id))
+    .map(([id, o]) => ({ item: calibration.find((c) => c.captureId === id), o }))
+    .filter((x): x is { item: CalibrationItem; o: Orientation } => Boolean(x.item))
+    .filter(({ item, o }) => !(item.confirmed && !item.unclear && item.orientation === o));
+  for (const [id] of [...drafts]) if (!picked.has(id)) drafts.delete(id);
+  if (!changes.length) return;
+  void (async () => {
+    while (busy) await new Promise((r) => setTimeout(r, 50));
+    const label = changes.length === 1 ? 'Orientation calibration' : `Orientation calibration (${changes.length} slides)`;
+    await act('/api/settings', {
+      changes: changes.map(({ item, o }) => ({ captureId: item.captureId, patch: { orientation: o, orientationConfirmed: true, orientationUnclear: false } })),
+      label
+    });
+    if (message) {
+      // The save failed: put the turns back so nothing is lost.
+      for (const { item, o } of changes) if (!drafts.has(item.captureId)) drafts.set(item.captureId, o);
+      render();
+    }
+  })();
+}
+
+/** End the selection; its turns are saved by the resetDraft() that follows. */
+function clearPicked(): void {
+  picked.clear();
+}
+
+/** Esc: forget the selection and every unsaved turn. */
+function discardPending(): void {
+  picked.clear();
+  drafts.clear();
+}
+
+function labelText(c: CalibrationItem): string {
+  if (c.unclear) return "can't tell";
+  if (c.confirmed && c.orientation) return describeOrientation(c.orientation);
+  return 'unlabeled';
+}
+
+function renderOrient(): void {
+  const done = calibration.filter((c) => c.confirmed).length;
+  const unclear = calibration.filter((c) => c.unclear).length;
+  const c = calibItem();
+  const tiles = calibration
+    .map((x, i) => {
+      const pending = drafts.has(x.captureId) && drafts.get(x.captureId) !== savedOrientation(x);
+      const cls = [i === calibIndex ? 'selected' : '', picked.has(x.captureId) ? 'picked' : '', x.unclear ? 'unclear' : x.confirmed ? 'labeled' : '', pending ? 'pending' : '']
+        .filter(Boolean)
+        .join(' ');
+      return `<div class="otile ${cls}" data-i="${i}" title="${escapeHtml(`${x.batch}/${x.stem} — ${labelText(x)}`)}">
+        <img loading="lazy" src="${orientedUrl(x.captureId, shownOrientation(x), 160)}"><span>${x.unclear ? '?' : x.confirmed ? '✓' : ''}</span></div>`;
+    })
+    .join('');
+  const shown = c ? shownOrientation(c) : 1;
+  const changed = c && (!c.confirmed || c.unclear || savedOrientation(c) !== shown);
+  const pick = picked.size
+    ? `<span class="picked-count">${picked.size} picked: turns and Enter apply to all of them · Esc discards unsaved turns</span>`
+    : '<span class="dim">⇧-click a range or ⌘-click slides to turn several at once</span>';
+  app.innerHTML = `${header(`Orientation calibration · ${done}/${calibration.length} labeled${unclear ? ` (${unclear} can't tell)` : ''}`)}${helpText()}
+    <main class="orient">
+      <section class="ostage">${
+        c
+          ? `<div class="obig"><img src="${orientedUrl(c.captureId, shown, 1000)}"></div>
+             <div class="loupe-cap"><b>${escapeHtml(c.batch)}/${escapeHtml(c.stem)}</b>
+               <span>shown: <b>${describeOrientation(shown)}</b>${changed ? ' <span class="warn">(not saved: Enter)</span>' : ''}</span>
+               <span class="dim">saved: ${labelText(c)}</span> <span class="dim">${calibIndex + 1} of ${calibration.length}</span><br>${pick}</div>`
+          : '<div class="dim" style="padding:40px">No calibration sample.</div>'
+      }</section>
+      <section class="ogrid" id="ogrid">${tiles}</section>
+    </main>`;
+  document.querySelectorAll<HTMLElement>('.otile').forEach((t) =>
+    t.addEventListener('click', (e) => {
+      const i = Number(t.dataset.i);
+      const id = calibration[i]!.captureId;
+      if (e.shiftKey) {
+        if (!picked.size && calibItem()) picked.add(calibItem()!.captureId);
+        const [lo, hi] = [Math.min(pickAnchor, i), Math.max(pickAnchor, i)];
+        for (let k = lo; k <= hi; k++) picked.add(calibration[k]!.captureId);
+      } else if (e.metaKey || e.ctrlKey) {
+        if (!picked.size && calibItem() && calibIndex !== i) picked.add(calibItem()!.captureId);
+        if (picked.has(id)) {
+          picked.delete(id);
+          drafts.delete(id);
+        } else picked.add(id);
+        pickAnchor = i;
+      } else {
+        clearPicked();
+        pickAnchor = i;
+      }
+      calibIndex = i;
+      resetDraft();
+      render();
+    })
+  );
+  document.querySelector('.otile.selected')?.scrollIntoView({ block: 'nearest' });
+}
+
+function nextUnlabeled(direction: 1 | -1, from = calibIndex): number | null {
+  for (let step = 1; step <= calibration.length; step++) {
+    const i = (from + direction * step + calibration.length) % calibration.length;
+    if (!calibration[i]!.confirmed) return i;
+  }
+  return null;
+}
+
+/** Save a label for every target slide as one action (one undo), then go to the next unlabeled slide. */
+async function saveLabels(patchFor: (c: CalibrationItem) => Record<string, unknown>, advance: boolean): Promise<void> {
+  const list = targets();
+  if (!list.length) return;
+  const last = Math.max(...list.map((c) => calibration.indexOf(c)));
+  const label = list.length === 1 ? 'Orientation calibration' : `Orientation calibration (${list.length} slides)`;
+  await act('/api/settings', { changes: list.map((c) => ({ captureId: c.captureId, patch: patchFor(c) })), label });
+  if (message) return; // the save failed: keep the selection and the unsaved turns
+  for (const c of list) drafts.delete(c.captureId);
+  clearPicked();
+  if (advance) {
+    const next = nextUnlabeled(1, last);
+    if (next !== null) calibIndex = next;
+    else message = 'Every calibration slide is labeled.';
+  }
+  pickAnchor = calibIndex;
+  render();
+}
+
+function orientKey(key: string): boolean {
+  const n = calibration.length;
+  const turnAll = (f: (o: Orientation) => Orientation) => {
+    for (const c of targets()) drafts.set(c.captureId, f(shownOrientation(c)));
+  };
+  switch (key) {
+    case 'r':
+      turnAll((o) => turn(o, 90));
+      break;
+    case 'R':
+      turnAll((o) => turn(o, -90));
+      break;
+    case '2':
+      turnAll((o) => turn(o, 180));
+      break;
+    case 'm':
+    case 'M':
+      turnAll(mirrorShown);
+      break;
+    case '1':
+      turnAll(() => 1);
+      break;
+    case 'Enter':
+      void saveLabels((c) => ({ orientation: shownOrientation(c), orientationConfirmed: true, orientationUnclear: false }), true);
+      return true;
+    case '?':
+      void saveLabels(() => ({ orientation: null, orientationConfirmed: true, orientationUnclear: true }), true);
+      return true;
+    case '0':
+      void saveLabels(() => ({ orientation: null, orientationConfirmed: false, orientationUnclear: false }), false);
+      return true;
+    case 'Escape':
+      discardPending();
+      break;
+    case 'ArrowRight':
+    case 'ArrowDown':
+    case 'ArrowLeft':
+    case 'ArrowUp': {
+      if (!n) return true;
+      const cols = Math.max(1, Math.floor((document.getElementById('ogrid')?.clientWidth ?? 600) / 104));
+      const delta = key === 'ArrowRight' ? 1 : key === 'ArrowLeft' ? -1 : key === 'ArrowDown' ? cols : -cols;
+      calibIndex = Math.min(n - 1, Math.max(0, calibIndex + delta));
+      if (!picked.size) pickAnchor = calibIndex;
+      resetDraft();
+      break;
+    }
+    case '[':
+    case ']': {
+      const next = nextUnlabeled(key === ']' ? 1 : -1);
+      if (next !== null) calibIndex = next;
+      if (!picked.size) pickAnchor = calibIndex;
+      resetDraft();
+      break;
+    }
+    case 'k': case 'K': case 'x': case 'X': case 'd': case 'D': case 'e': case 'E': case ' ': case '+': case '=': case '-': case '_': case 'a': case 'A':
+      return true; // decisions, rescans and zoom don't apply here
+    default:
+      return false;
+  }
+  render();
+  return true;
+}
+
 // ---- Actions ----
 
 function applyState(state: ServerState, focus?: string[]): void {
@@ -770,9 +1045,21 @@ async function act(pathname: string, body: unknown, options: { advance?: boolean
       reply = await api(pathname, { ...(body as object), dependents: 'needs-review' });
     }
     const wasGroup = groupIndex;
+    if (reply.settingsChanged?.length && calibration.length) {
+      const focusId = currentView === 'orient' && options.focusChanged ? reply.settingsChanged[0] : undefined;
+      await loadCalibration();
+      if (focusId) calibIndex = Math.max(0, calibration.findIndex((c) => c.captureId === focusId));
+    }
+    if (reply.settingsChanged?.length) await processChanged(reply.settingsChanged, Boolean(options.focusChanged) && currentView === 'process');
     applyState(reply, options.focusChanged && currentView === 'duplicates' ? reply.changed : undefined);
+    const note = (reply as { message?: unknown }).message;
+    if (typeof note === 'string') message = note;
     if (pathname === '/api/undo' || pathname === '/api/redo') message = reply.kind ? `${reply.kind === 'undo' ? 'Undone' : 'Redone'}.` : `Nothing to ${pathname.slice(5)}.`;
     busy = false;
+    if (currentView === 'orient' || currentView === 'process') {
+      render();
+      return;
+    }
     if (currentView === 'duplicates') {
       if (options.advance && group()?.resolved) {
         const next = nextUnresolved(1);
@@ -1036,8 +1323,12 @@ window.addEventListener('keydown', (e) => {
     return;
   }
   if (overlay) return overlayKey(e);
+  if (currentView === 'process' && processKey(e)) {
+    e.preventDefault();
+    return;
+  }
   const key = e.key === 'Enter' && e.shiftKey ? 'ShiftEnter' : e.key;
-  let handled = currentView === 'duplicates' ? duplicatesKey(key) : listKey(key);
+  let handled = currentView === 'process' ? false : currentView === 'orient' ? orientKey(key) : currentView === 'duplicates' ? duplicatesKey(key) : listKey(key);
   if (!handled) {
     handled = true;
     switch (key) {
@@ -1077,6 +1368,14 @@ window.addEventListener('keydown', (e) => {
       case 'g':
       case 'G':
         switchView('grid');
+        break;
+      case 'o':
+      case 'O':
+        switchView('orient');
+        break;
+      case 'p':
+      case 'P':
+        switchView('process');
         break;
       case ' ':
         if (currentView === 'duplicates') {
@@ -1124,7 +1423,7 @@ window.addEventListener('resize', () => {
   if (currentView === 'grid' && gridScroller) {
     buildRows(gridScroller.clientWidth);
     drawGridRows();
-  } else layout();
+  } else if (currentView !== 'orient') layout();
 });
 
 async function start(): Promise<void> {
@@ -1138,6 +1437,12 @@ async function start(): Promise<void> {
     refilter(resume?.last_capture_id ?? undefined);
     const view = resume?.last_view;
     if (view === 'grid' || view === 'loupe') currentView = view;
+    else if (view === 'process') {
+      currentView = 'duplicates';
+      showHelp = true;
+      switchView('process');
+      return;
+    }
     else {
       const resumeId = resume?.last_capture_id;
       const resumeIndex = resumeId ? groups.findIndex((g) => g.members.some((m) => m.captureId === resumeId)) : -1;
@@ -1149,5 +1454,16 @@ async function start(): Promise<void> {
     app.textContent = `Could not load: ${error instanceof Error ? error.message : String(error)}`;
   }
 }
+
+initProcess({
+  act: (pathname, body) => act(pathname, body),
+  render: () => render(),
+  header: (title) => header(title),
+  help: () => helpText(),
+  setMessage: (text) => {
+    message = text;
+  },
+  isBusy: () => busy
+});
 
 void start();

@@ -293,6 +293,73 @@ const migrations: string[] = [
   );
   CREATE INDEX far_pairs_b ON far_pairs(capture_b);
   CREATE INDEX far_pairs_class ON far_pairs(detector_version, class);
+  `,
+  // Phase 3, stage A: processing settings (what a person approved or changed; undoable
+  // through the decision log) kept apart from suggestions (recomputed freely, never
+  // read as decisions), plus the orientation calibration sample.
+  `
+  CREATE TABLE settings_events (
+    event_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL REFERENCES decision_actions(action_id),
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    settings_json TEXT NOT NULL,       -- the whole settings after the change
+    prev_json TEXT NOT NULL,           -- and before it
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX settings_events_action ON settings_events(action_id);
+  CREATE TABLE process_settings (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    orientation INTEGER,               -- 1..8 (EXIF meaning: how to turn the straightened scan upright); NULL = suggestion
+    orientation_confirmed INTEGER NOT NULL DEFAULT 0,
+    orientation_unclear INTEGER NOT NULL DEFAULT 0,  -- a person said the picture has no clear "up"
+    crop_json TEXT,                    -- manual crop: quad in source pixels; NULL = suggestion
+    corrections TEXT NOT NULL DEFAULT 'auto',        -- 'auto' | 'off'
+    overrides_json TEXT,
+    restoration INTEGER NOT NULL DEFAULT 0,
+    note TEXT,
+    status TEXT NOT NULL DEFAULT 'unreviewed',       -- 'unreviewed' | 'approved' | 'exception'
+    event_id TEXT NOT NULL REFERENCES settings_events(event_id),
+    updated_at TEXT NOT NULL
+  );
+  CREATE TABLE process_suggestions (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    suggest_version INTEGER NOT NULL,
+    jpeg_sha256 TEXT NOT NULL,
+    feature_version INTEGER NOT NULL,
+    analysis_path TEXT,                -- straightened 1024 px analysis image, relative to the cache
+    vision_json TEXT,                  -- orientation evidence per orientation (classifier, faces, text)
+    crop_json TEXT,                    -- class, quad, weak sides, estimated missing area, inset
+    corrections_json TEXT,             -- proposed parameters and their reasons
+    flags_json TEXT NOT NULL DEFAULT '[]',
+    error TEXT,
+    computed_at TEXT NOT NULL
+  );
+  CREATE TABLE calibration_samples (
+    purpose TEXT NOT NULL,             -- 'orientation'
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    ordinal INTEGER NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (purpose, capture_id)
+  );
+  `,
+  // Phase 3, stage B: one row per rendered output (the current one for each capture).
+  // An output is current while settings_hash matches the effective settings now.
+  `
+  CREATE TABLE processed_outputs (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    settings_hash TEXT NOT NULL,       -- source SHA + effective settings + processor version
+    settings_json TEXT NOT NULL,       -- the effective settings it was rendered with
+    source TEXT NOT NULL,              -- 'camera-jpeg' (a RAW developer may come later)
+    source_sha256 TEXT NOT NULL,
+    arw_sha256 TEXT,
+    output_path TEXT NOT NULL,         -- relative to the processed-output folder
+    output_sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    processor_version INTEGER NOT NULL,
+    rendered_at TEXT NOT NULL
+  );
   `
 ];
 

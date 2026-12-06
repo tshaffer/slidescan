@@ -12,9 +12,15 @@ import { CANDIDATE_GATE, DEFAULT_WINDOW, DETECTOR_VERSION, runNeighbors, THRESHO
 import { writeJamReviewSheet } from './duplicates/jamReview.js';
 import { undoAvailability } from './decisions/decisions.js';
 import { verifySource } from './final/verifySource.js';
+import { ensureCalibrationSample, runSuggestions } from './process/suggest.js';
+import { writeProcessReport } from './process/report.js';
+import { runRender } from './process/renderRun.js';
+import { writeComparisonSheet } from './process/sheet.js';
 import { writeFinalReport } from './final/report.js';
 import { exportDecisions } from './decisions/export.js';
 import { startReviewServer } from './review/server.js';
+import { buildExceptionsReport, writeExceptionsReport } from './process/exceptionsReport.js';
+import { checkOutputs, manifestSummary, qcSummary, writeManifest, writeManifestCheck, writePhase3Report, writeQcReport } from './process/stageE.js';
 import { FAR_DETECTOR_VERSION, HASH_THRESHOLD, runFarSearch } from './duplicates/collection.js';
 import { importLabels, loadPairs, measureAccuracy, seedKnownLabels, writeCalibrationSheet, writeGroupSheet, type PairRow } from './duplicates/calibration.js';
 import path from 'node:path';
@@ -54,6 +60,28 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        Stage D: the Duplicates view (jam groups).  --port <n> (default 4510)
   decisions            Write <reports>/decisions/decisions.csv and .json (every capture, undecided
                        included) and show counts and an integrity check.
+  process-suggest      Phase 3, stage A: for every kept capture, a straightened analysis image, crop
+                       suggestion (confident / uncertain / cut-off), edge inset, proposed corrections,
+                       then orientation evidence from macOS Vision. Suggestions only; incremental.
+                       --force recomputes all; --limit <n> for a trial.
+  process-report       Phase 3, stage A checkpoint: orientation calibration results (your labels vs.
+                       each signal), confidence, crop classes, proposed corrections, exceptions.
+  process-sheet        Phase 3, stage B checkpoint: render about 100 slides (stratified by correction,
+                       crop class and orientation evidence) to the processed folder, and write
+                       <reports>/process/sheet/stage-b-sheet.html comparing original and processed.
+  process-exceptions   Phase 3, stage D: what still needs review, and the rescan (may be cut off),
+                       restoration and RAW candidate lists: <reports>/process/exceptions/ (read-only).
+  process-render       Phase 3: render processed JPEGs to <processedDir>/<batch>/<stem>.jpg from the
+                       camera JPEGs and current settings. Incremental: current outputs are skipped.
+                       --limit <n> for a trial; --force redoes all. (Full run is stage E.)
+  process-qc           Phase 3, stage E: re-read, re-hash and fully decode every processed JPEG, check it
+                       against the current settings, and write <reports>/process/qc/ (qc.html, outputs.csv)
+                       plus a 100-slide comparison sheet (<reports>/process/final-sheet/). Read-only for outputs.
+  process-final        Phase 3, stage E end: the output check, the Tedography manifest
+                       (<processedDir>/tedography-manifest.json; every ARW and JPEG re-hashed), a full
+                       re-hash of the source, and <reports>/final/phase3-report.html.
+                       --storage-root <id> (default slides); --exclude <folder,...> leaves source folders
+                       not yet inventoried out of the source check (e.g. TAaron-1).
   final-report         Stage G: re-hash every source file and compare it with the Phase 1 inventory
                        (read-only; ~135 GB, takes a while), then write <reports>/final/phase2-report.html
                        with counts by decision and batch.  --quick checks sizes and times only.
@@ -85,6 +113,9 @@ async function main(): Promise<number> {
       port: { type: 'string' },
       threshold: { type: 'string' },
       quick: { type: 'boolean' },
+      'storage-root': { type: 'string' },
+      exclude: { type: 'string' },
+      limit: { type: 'string' },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -126,6 +157,20 @@ async function main(): Promise<number> {
         return decisionsCommand(db, config);
       case 'rescans':
         return await rescansCommand(db, config, Number(values.threshold ?? HASH_THRESHOLD), values.force === true);
+      case 'process-suggest':
+        return await processSuggestCommand(db, config, values.force === true, values.limit === undefined ? undefined : Number(values.limit), Number(values.concurrency ?? 3));
+      case 'process-report':
+        return processReportCommand(db, config);
+      case 'process-sheet':
+        return await processSheetCommand(db, config);
+      case 'process-exceptions':
+        return processExceptionsCommand(db, config);
+      case 'process-render':
+        return await processRenderCommand(db, config, values.force === true, values.limit === undefined ? undefined : Number(values.limit), Number(values.concurrency ?? 2));
+      case 'process-qc':
+        return await processQcCommand(db, config);
+      case 'process-final':
+        return await processFinalCommand(db, config, values['storage-root'] ?? 'slides', (values.exclude ?? '').split(',').map((x) => x.trim()).filter(Boolean), Number(values.concurrency ?? 3));
       case 'final-report':
         return await finalReportCommand(db, config, values.quick !== true, Number(values.concurrency ?? 3));
       case 'review':
@@ -511,4 +556,187 @@ async function finalReportCommand(db: Db, config: ReturnType<typeof loadConfig>,
       `${s.readyForPhase3 ? 'Ready for Phase 3.' : 'Not ready for Phase 3.'}\n  ${s.files.report}\n`
   );
   return s.readyForPhase3 ? 0 : 2;
+}
+
+async function processSuggestCommand(db: Db, config: ReturnType<typeof loadConfig>, force: boolean, limit: number | undefined, concurrency: number): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected? Analysis images are made from the original JPEGs, read-only.)\n`);
+    return 1;
+  }
+  const sample = ensureCalibrationSample(db);
+  let last = 0;
+  const result = await runSuggestions(db, {
+    sourceRoot: config.sourceRoot,
+    cacheDir: path.join(config.reportsDir, 'cache'),
+    force,
+    limit,
+    concurrency,
+    onProgress: (phase, done, total) => {
+      if (Date.now() - last < 1000 && done !== total) return;
+      last = Date.now();
+      process.stderr.write(`\r  ${phase}: ${done}/${total}   `);
+    }
+  });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Kept captures: ${result.captures}; analyzed ${result.analyzed}, Vision ${result.visionDone}, already current ${result.skipped}, ${result.seconds.toFixed(0)}s\n` +
+      `Orientation calibration sample: ${sample.length} captures (Orient view in the review screen)\n` +
+      (result.errors.length ? `${result.errors.length} error(s):\n${result.errors.slice(0, 20).map((e) => `  ${e}`).join('\n')}\n` : '') +
+      'Suggestions only: no setting is changed.\n'
+  );
+  return result.errors.length ? 2 : 0;
+}
+
+function processReportCommand(db: Db, config: ReturnType<typeof loadConfig>): number {
+  const r = writeProcessReport(db, config.reportsDir);
+  process.stdout.write(`${r.summary}\n  ${r.html}\n  ${r.json}\n`);
+  return 0;
+}
+
+function processExceptionsCommand(db: Db, config: ReturnType<typeof loadConfig>): number {
+  const r = writeExceptionsReport(db, { cacheDir: path.join(config.reportsDir, 'cache'), sourceRoot: config.sourceRoot, reportsDir: config.reportsDir });
+  process.stdout.write(`${r.summary}\n  ${r.html}\n  ${r.dir}/rescan-candidates.csv, restoration-candidates.csv, raw-candidates.csv, unresolved.csv\n`);
+  return 0;
+}
+
+function progress(): (phase: string, done: number, total: number) => void {
+  let last = 0;
+  return (phase, done, total) => {
+    if (Date.now() - last < 1000 && done !== total) return;
+    last = Date.now();
+    process.stderr.write(`\r  ${phase}: ${done}/${total}   `);
+  };
+}
+
+async function processSheetCommand(db: Db, config: ReturnType<typeof loadConfig>): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const r = await writeComparisonSheet(db, { sourceRoot: config.sourceRoot, processedDir: config.processedDir, reportsDir: config.reportsDir, onProgress: progress() });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Comparison sheet: ${r.slides} slides (${r.rendered} newly rendered to ${config.processedDir})\n  ${r.html}\n` +
+      (r.errors.length ? `${r.errors.length} error(s):\n${r.errors.slice(0, 20).map((e) => `  ${e}`).join('\n')}\n` : '')
+  );
+  return r.errors.length ? 2 : 0;
+}
+
+async function processRenderCommand(db: Db, config: ReturnType<typeof loadConfig>, force: boolean, limit: number | undefined, concurrency: number): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const { resolveAll } = await import('./process/renderRun.js');
+  const ids = limit === undefined ? undefined : resolveAll(db).slice(0, limit).map((x) => x.row.capture_id);
+  const onProgress = progress();
+  const r = await runRender(db, { sourceRoot: config.sourceRoot, processedDir: config.processedDir, ids, force, concurrency, onProgress: (d, t) => onProgress('render', d, t) });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Rendered ${r.rendered}, already current ${r.current}, of ${r.considered}; ${r.seconds.toFixed(0)}s\n  ${config.processedDir}\n` +
+      (r.errors.length ? `${r.errors.length} error(s):\n${r.errors.slice(0, 20).map((e) => `  ${e}`).join('\n')}\n` : '')
+  );
+  return r.errors.length ? 2 : 0;
+}
+
+async function runQc(db: Db, config: ReturnType<typeof loadConfig>) {
+  const onProgress = progress();
+  const sheet = await writeComparisonSheet(db, {
+    sourceRoot: config.sourceRoot,
+    processedDir: config.processedDir,
+    reportsDir: config.reportsDir,
+    dir: 'final-sheet',
+    name: 'final-sheet',
+    seed: 'stage-e-sheet-v1',
+    title: 'Phase 3 final comparison sheet',
+    intro: 'A new stratified sample of the final outputs (spread across batches). Left: the straightened original with the crop; right: the processed JPEG (hover: corrections off); below: the output corners at 1:1.',
+    onProgress
+  });
+  const qc = await checkOutputs(db, { processedDir: config.processedDir, onProgress: (d, t) => onProgress('check', d, t) });
+  process.stderr.write('\n');
+  const report = writeQcReport(qc, config.reportsDir, sheet.html);
+  return { qc, sheet, report };
+}
+
+async function processQcCommand(db: Db, config: ReturnType<typeof loadConfig>): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const { qc, sheet, report } = await runQc(db, config);
+  process.stdout.write(`${qcSummary(qc)}\n  ${report.html}\n  ${sheet.html}\n${sheet.errors.length ? `Sheet errors: ${sheet.errors.slice(0, 10).join('; ')}\n` : ''}`);
+  return qc.ok === qc.slides && !qc.strayFiles.length && !qc.staleRows.length ? 0 : 2;
+}
+
+async function processFinalCommand(db: Db, config: ReturnType<typeof loadConfig>, storageRootId: string, exclude: string[], concurrency: number): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  for (const dir of exclude) {
+    if (!fs.existsSync(path.join(config.sourceRoot, dir))) {
+      process.stderr.write(`--exclude: no folder ${dir} in ${config.sourceRoot}\n`);
+      return 1;
+    }
+  }
+  const ex = buildExceptionsReport(db, path.join(config.reportsDir, 'cache'), config.sourceRoot);
+  if (!ex.ready) {
+    process.stderr.write(`Not every kept slide is approved or marked an exception (${ex.totals.needsReview + ex.totals.confident} left). Run process-exceptions.\n`);
+    return 2;
+  }
+  writeExceptionsReport(db, { cacheDir: path.join(config.reportsDir, 'cache'), sourceRoot: config.sourceRoot, reportsDir: config.reportsDir });
+  const { qc, sheet } = await runQc(db, config);
+  process.stdout.write(`${qcSummary(qc)}\n`);
+
+  const onProgress = progress();
+  const manifest = await writeManifest(db, qc, {
+    sourceRoot: config.sourceRoot,
+    processedDir: config.processedDir,
+    storageRootId,
+    concurrency,
+    onProgress: (d, t) => onProgress('manifest', d, t)
+  });
+  process.stderr.write('\n');
+  writeManifestCheck(manifest, config.reportsDir);
+  process.stdout.write(`${manifestSummary(manifest)}\n  ${manifest.file}\n`);
+
+  let last = 0;
+  const started = Date.now();
+  const verification = await verifySource(db, config.sourceRoot, {
+    hash: true,
+    concurrency,
+    excludeDirs: [...config.excludeDirs, ...exclude.map((d) => path.join(config.sourceRoot, d))],
+    onProgress: (done, total, bytes) => {
+      if (Date.now() - last < 1000 && done !== total) return;
+      last = Date.now();
+      const rate = bytes / 1e6 / Math.max(1, (Date.now() - started) / 1000);
+      process.stderr.write(`\r  source re-hash: ${done}/${total} files, ${(bytes / 1e9).toFixed(1)} GB, ${rate.toFixed(0)} MB/s   `);
+    }
+  });
+  process.stderr.write('\n');
+  const captureFiles = new Set(
+    allRows<{ p: string }>(db, `SELECT f.relative_path AS p FROM captures c JOIN files f ON f.file_id IN (c.raw_file_id, c.jpeg_file_id)`).map((r) => r.p)
+  );
+  const r = writePhase3Report(config.reportsDir, {
+    verification,
+    qc,
+    manifest,
+    exceptions: {
+      total: ex.totals.total,
+      approved: ex.totals.approved,
+      exception: ex.totals.exception,
+      rescan: ex.rescan.length,
+      restoration: ex.restoration.length,
+      raw: ex.raw.length
+    },
+    sheetHtml: sheet.html,
+    captureFiles,
+    excluded: exclude
+  });
+  process.stdout.write(
+    `Source: ${verification.filesHashed} files re-hashed; missing ${verification.missing.length}, changed ${verification.changed.length} ` +
+      `(${verification.changed.map((c) => c.path).slice(0, 5).join(', ')}), not in inventory ${verification.unexpected.length}, unreadable ${verification.unreadable.length}\n` +
+      `${r.readyForImport ? 'Ready for the Tedography import.' : 'Not ready for the Tedography import.'}\n  ${r.html}\n`
+  );
+  return r.readyForImport ? 0 : 2;
 }
