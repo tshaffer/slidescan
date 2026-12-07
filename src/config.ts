@@ -8,11 +8,14 @@ export interface Config {
   reportsDir: string;
   /** Phase 3 processed images (approved: outside the scan folders, configurable). Not written in Stage A. */
   processedDir: string;
+  /** Cleaned copies of processed images (speck removal): same layout as processedDir. */
+  cleanedDir: string;
   dbPath: string;
   excludeDirs: string[];
 }
 
 export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slide Processed';
+export const DEFAULT_CLEANED_DIR = '/Volumes/ShMedia/Tedography/Slide Cleaned';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -26,7 +29,7 @@ export function expandHome(value: string): string {
  */
 export function loadConfig(flags: { root?: string; reports?: string; db?: string; config?: string }): Config {
   const configPath = flags.config ? path.resolve(flags.config) : path.join(projectDir, 'slidescan.config.json');
-  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
+  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; cleanedDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
   if (fs.existsSync(configPath)) {
     fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as typeof fileConfig;
   }
@@ -56,5 +59,10 @@ export function loadConfig(flags: { root?: string; reports?: string; db?: string
     throw new Error(`processedDir (${processedDir}) must be outside the source folder (${resolvedRoot}), and must not contain it.`);
   }
 
-  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, dbPath, excludeDirs };
+  const cleanedDir = path.resolve(expandHome(fileConfig.cleanedDir ?? DEFAULT_CLEANED_DIR));
+  for (const [a, b] of [[cleanedDir, resolvedRoot], [resolvedRoot, cleanedDir], [cleanedDir, processedDir], [processedDir, cleanedDir]] as const) {
+    if (inside(a, b)) throw new Error(`cleanedDir (${cleanedDir}) must be separate from the source folder and the processed folder.`);
+  }
+
+  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, cleanedDir, dbPath, excludeDirs };
 }

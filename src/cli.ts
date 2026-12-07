@@ -16,6 +16,7 @@ import { ensureCalibrationSample, runSuggestions } from './process/suggest.js';
 import { writeProcessReport } from './process/report.js';
 import { runRender } from './process/renderRun.js';
 import { writeComparisonSheet } from './process/sheet.js';
+import { runCleanup } from './cleanup/cleanupRun.js';
 import { writeToneSheet } from './process/toneSheet.js';
 import { writeFinalReport } from './final/report.js';
 import { exportDecisions } from './decisions/export.js';
@@ -94,6 +95,10 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
   tone-sheet           Tone calibration (evaluation only): about 40 Pending: tone slides plus 8 Keep
                        controls, each five ways (as now, two softer JPEG curves, from the RAW, RAW soft):
                        <reports>/tone-sheet/tone-sheet.html. Changes no setting or processed JPEG.
+  cleanup-run          Speck removal for the Pending: cleanup slides: cleaned copies of the processed JPEGs
+                       in <cleanedDir> (default /Volumes/ShMedia/Tedography/Slide Cleaned; the processed
+                       JPEGs are never changed) and a review sheet, <reports>/cleanup/cleanup-sheet.html.
+                       Slides already cleaned are skipped.  --force redoes them; --limit <n> does the first n.
   cull-report          Write <reports>/cull/ (cull.csv, cull.html): every slide's culling state and counts.
   dust-check           Read-only: is some dust on the scanning rig (sensor, SlideSnap) rather than on the
                        slides? Stacks the camera JPEGs in camera-frame position, in runs of consecutive
@@ -194,6 +199,8 @@ async function main(): Promise<number> {
         return await cullCommand(db, config, Number(values.port ?? 4510));
       case 'tone-sheet':
         return await toneSheetCommand(db, config);
+      case 'cleanup-run':
+        return await cleanupRunCommand(db, config, values.force === true, values.limit === undefined ? undefined : Number(values.limit));
       case 'cull-report':
         return cullReportCommand(db, config);
       case 'dust-check':
@@ -644,6 +651,31 @@ async function toneSheetCommand(db: Db, config: ReturnType<typeof loadConfig>): 
   process.stderr.write('\n');
   process.stdout.write(
     `Tone sheet: ${r.slides} slides\n  ${r.html}\n` + (r.errors.length ? `${r.errors.length} error(s):\n${r.errors.map((e) => `  ${e}`).join('\n')}\n` : '')
+  );
+  return r.errors.length ? 2 : 0;
+}
+
+async function cleanupRunCommand(db: Db, config: ReturnType<typeof loadConfig>, force: boolean, limit: number | undefined): Promise<number> {
+  if (!fs.existsSync(config.processedDir)) {
+    process.stderr.write(`Processed folder not found: ${config.processedDir}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const { cullItems } = await import('./cull/cull.js');
+  const ids = limit === undefined ? undefined : cullItems(db).filter((x) => x.status === 'pending' && x.cleanup).slice(0, limit).map((x) => x.captureId);
+  const onProgress = progress();
+  const r = await runCleanup(db, {
+    sourceRoot: config.sourceRoot,
+    processedDir: config.processedDir,
+    cleanedDir: config.cleanedDir,
+    reportsDir: config.reportsDir,
+    ids,
+    force,
+    onProgress: (d, t) => onProgress('cleanup', d, t)
+  });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Cleaned ${r.cleaned}, already current ${r.current}, of ${r.considered}; ${r.seconds.toFixed(0)}s\n  ${config.cleanedDir}\n  ${r.html}\n` +
+      (r.errors.length ? `${r.errors.length} error(s):\n${r.errors.slice(0, 20).map((e) => `  ${e}`).join('\n')}\n` : '')
   );
   return r.errors.length ? 2 : 0;
 }
