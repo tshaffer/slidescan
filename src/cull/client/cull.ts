@@ -1,9 +1,12 @@
 // SlideScan culling screen: Grid, Loupe and Full screen over the processed slides.
 
+import { mirrorShown, orientationOps, relativeOrientation, turn, type Orientation } from '../../process/orientation.js';
+
 type Status = 'unreviewed' | 'keep' | 'discard' | 'pending';
 type Op = 'keep' | 'discard' | 'unreviewed' | 'tone' | 'cleanup';
 type View = 'grid' | 'loupe';
-type Show = 'all' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup';
+type Show = 'all' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup' | 'reoriented';
+type OrientOp = 'cw' | 'ccw' | 'half' | 'mirror';
 
 interface Item {
   captureId: string;
@@ -16,6 +19,9 @@ interface Item {
   outputSha: string;
   width: number;
   height: number;
+  /** What it will be rendered in, and what its processed JPEG was rendered in. */
+  orientation: Orientation;
+  renderedOrientation: Orientation;
 }
 interface StateChange {
   captureId: string;
@@ -25,6 +31,7 @@ interface StateChange {
 }
 interface Reply {
   changed: StateChange[];
+  oriented: Array<{ captureId: string; orientation: Orientation }>;
   kind: 'do' | 'undo' | 'redo' | null;
   undo: { canUndo: boolean; canRedo: boolean };
 }
@@ -36,7 +43,8 @@ const SHOW_LABEL: Record<Show, string> = {
   discard: 'Discard',
   pending: 'Pending (any)',
   tone: 'Pending: tone',
-  cleanup: 'Pending: cleanup'
+  cleanup: 'Pending: cleanup',
+  reoriented: 'Orientation changed'
 };
 const SIZES = [140, 190, 250, 330, 440];
 const ZOOMS = [0.125, 0.25, 0.5, 1, 2];
@@ -73,7 +81,15 @@ async function api<T>(url: string, body?: unknown): Promise<T> {
   return json;
 }
 
-const img = (it: Item, kind: 'tile' | 'screen' | 'full' | 'original') => `/cull/img/${encodeURIComponent(it.captureId)}/${kind}?v=${it.outputSha}`;
+/** The turn from the processed JPEG to the orientation now chosen (1: none). */
+const delta = (it: Item): Orientation => relativeOrientation(it.renderedOrientation, it.orientation);
+const reoriented = (it: Item) => it.orientation !== it.renderedOrientation;
+const img = (it: Item, kind: 'tile' | 'screen' | 'full' | 'original') => {
+  const d = kind === 'original' ? 1 : delta(it);
+  return `/cull/img/${encodeURIComponent(it.captureId)}/${kind}?v=${it.outputSha}${d === 1 ? '' : `&d=${d}`}`;
+};
+/** Size as shown: a quarter turn swaps width and height. */
+const shownSize = (it: Item) => (orientationOps(delta(it)).rotate % 180 ? { w: it.height, h: it.width } : { w: it.width, h: it.height });
 const current = (): Item | undefined => (list.length ? byId.get(list[cursor]!) : undefined);
 
 function matches(it: Item): boolean {
@@ -85,6 +101,8 @@ function matches(it: Item): boolean {
       return it.status === 'pending' && it.tone;
     case 'cleanup':
       return it.status === 'pending' && it.cleanup;
+    case 'reoriented':
+      return reoriented(it);
     default:
       return it.status === show;
   }
@@ -107,8 +125,9 @@ function refilter(keep?: string): void {
 }
 
 function counts() {
-  const c = { total: items.length, reviewed: 0, unreviewed: 0, keep: 0, discard: 0, pending: 0, tone: 0, cleanup: 0 };
+  const c = { total: items.length, reviewed: 0, unreviewed: 0, keep: 0, discard: 0, pending: 0, tone: 0, cleanup: 0, reoriented: 0 };
   for (const it of items) {
+    if (reoriented(it)) c.reoriented++;
     c[it.status]++;
     if (it.status !== 'unreviewed') c.reviewed++;
     if (it.status === 'pending') {
@@ -120,10 +139,11 @@ function counts() {
 }
 
 function badge(it: Item): string {
-  if (it.status === 'keep') return '<span class="badge keep">K</span>';
-  if (it.status === 'discard') return '<span class="badge discard">X</span>';
-  if (it.status === 'pending') return `<span class="badge pending">${it.tone ? 'T' : ''}${it.cleanup ? 'C' : ''}</span>`;
-  return '';
+  const turned = reoriented(it) ? '<span class="badge orient" title="Orientation changed: render again (process-render)">⟳</span>' : '';
+  if (it.status === 'keep') return `<span class="badge keep">K</span>${turned}`;
+  if (it.status === 'discard') return `<span class="badge discard">X</span>${turned}`;
+  if (it.status === 'pending') return `<span class="badge pending">${it.tone ? 'T' : ''}${it.cleanup ? 'C' : ''}</span>${turned}`;
+  return turned;
 }
 
 function stateText(it: Item): string {
@@ -132,6 +152,8 @@ function stateText(it: Item): string {
   if (it.status === 'pending') return `Pending: ${[it.tone ? 'tone' : '', it.cleanup ? 'cleanup' : ''].filter(Boolean).join(' + ')}`;
   return 'Not reviewed';
 }
+
+const orientText = (it: Item) => (reoriented(it) ? ' · orientation changed (not yet rendered)' : '');
 
 // ---- Rendering ----
 
@@ -148,6 +170,7 @@ function header(): string {
       <span class="chip discard">Discard ${fmt(c.discard)}</span>
       <span class="chip pending">Pending ${fmt(c.pending)} <small>(tone ${fmt(c.tone)} · cleanup ${fmt(c.cleanup)})</small></span>
       <span class="chip">Not reviewed ${fmt(c.unreviewed)}</span>
+      ${c.reoriented ? `<span class="chip orient" title="Orientation changed; process-render makes their JPEGs again">⟳ To render ${fmt(c.reoriented)}</span>` : ''}
     </span>
     <span class="spacer"></span>
     <label>Show <select id="f-show">${(Object.keys(SHOW_LABEL) as Show[]).map((s) => `<option value="${s}" ${s === show ? 'selected' : ''}>${SHOW_LABEL[s]}</option>`).join('')}</select></label>
@@ -163,10 +186,11 @@ function footer(): string {
   const sel = n > 1 ? ` · <b>${fmt(n)} selected</b>` : '';
   const keys = helpOpen
     ? `<div class="keys"><b>Mark</b>: K or 1 keep · X or 2 discard · T or 3 pending: tone · C or 4 pending: cleanup · 0 or 5 not reviewed · hold ⇧ to mark without moving on ·
-       <b>Undo</b> Z · redo ⇧Z<br><b>Move</b>: arrows · Home / End · Page Up / Down · <b>Select</b>: ⇧ arrows or ⇧ click (range) · ⌘ click (add/remove) · ⌘A all shown · Esc one ·
+       <b>Undo</b> Z · redo ⇧Z<br><b>Orientation</b>: R turn clockwise · ⇧R counterclockwise · U turn 180° · M mirror (left-right) ·
+       <b>Move</b>: arrows · Home / End · Page Up / Down · <b>Select</b>: ⇧ arrows or ⇧ click (range) · ⌘ click (add/remove) · ⌘A all shown · Esc one ·
        <b>View</b>: G grid · Space loupe ↔ grid · F full screen · hold \\ camera original · ${view === 'grid' ? '− = thumbnail size' : '+ − zoom (or wheel) · A actual pixels ↔ fit · drag to pan'} · H hide keys</div>`
     : '<div class="keys">H show keys</div>';
-  return `<footer><div class="status">${where}${sel}${it ? ` · <b>${esc(it.batch)} / ${esc(it.stem)}</b> · ${esc(stateText(it))}` : ''}${message ? ` · <span class="msg">${esc(message)}</span>` : ''}${
+  return `<footer><div class="status">${where}${sel}${it ? ` · <b>${esc(it.batch)} / ${esc(it.stem)}</b> · ${esc(stateText(it))}${esc(orientText(it))}` : ''}${message ? ` · <span class="msg">${esc(message)}</span>` : ''}${
     undoState.canUndo ? '' : ''
   }</div>${keys}</footer>`;
 }
@@ -305,7 +329,8 @@ function scrollToCursor(): void {
 // ---- Loupe / full screen ----
 
 function fitScale(it: Item, box: DOMRect): number {
-  return Math.min(box.width / it.width, box.height / it.height, 1);
+  const { w, h } = shownSize(it);
+  return Math.min(box.width / w, box.height / h, 1);
 }
 
 function renderLoupe(): void {
@@ -317,7 +342,7 @@ function renderLoupe(): void {
   }
   const fs = immersive;
   main.innerHTML = `<div class="stage" id="stage"><img id="photo" draggable="false"></div>
-    <div class="info ${fs ? 'corner' : ''}">${badge(it) || '<span class="badge none">·</span>'} <b>${esc(it.batch)} / ${esc(it.stem)}</b> · ${esc(stateText(it))} · ${fmt(cursor + 1)} of ${fmt(list.length)}${showOriginal ? ' · <b>camera original</b>' : ''}</div>`;
+    <div class="info ${fs ? 'corner' : ''}">${badge(it) || '<span class="badge none">·</span>'} <b>${esc(it.batch)} / ${esc(it.stem)}</b> · ${esc(stateText(it))}${esc(orientText(it))} · ${fmt(cursor + 1)} of ${fmt(list.length)}${showOriginal ? ' · <b>camera original</b>' : ''}</div>`;
   placePhoto();
   wireStage();
   // Load the next few ahead of time.
@@ -340,8 +365,9 @@ function placePhoto(): void {
   }
   const fit = fitScale(it, box);
   const scale = zoom === null ? fit : Math.max(fit, zoom);
-  const w = it.width * scale;
-  const h = it.height * scale;
+  const size = shownSize(it);
+  const w = size.w * scale;
+  const h = size.h * scale;
   // Keep the picture on screen while panning.
   const maxX = Math.max(0, (w - box.width) / 2);
   const maxY = Math.max(0, (h - box.height) / 2);
@@ -468,10 +494,14 @@ function selectRange(): void {
   selected = new Set(list.slice(a, b + 1));
 }
 
-function applyChanges(changed: StateChange[]): void {
+function applyChanges(changed: StateChange[], oriented: Reply['oriented'] = []): void {
   for (const c of changed) {
     const it = byId.get(c.captureId);
     if (it) Object.assign(it, { status: c.status, tone: c.tone, cleanup: c.cleanup });
+  }
+  for (const o of oriented) {
+    const it = byId.get(o.captureId);
+    if (it) it.orientation = o.orientation;
   }
 }
 
@@ -504,7 +534,7 @@ async function resync(error: Error): Promise<void> {
   if (s) {
     for (const it of s.items) {
       const mine = byId.get(it.captureId);
-      if (mine) Object.assign(mine, { status: it.status, tone: it.tone, cleanup: it.cleanup });
+      if (mine) Object.assign(mine, { status: it.status, tone: it.tone, cleanup: it.cleanup, orientation: it.orientation, renderedOrientation: it.renderedOrientation });
     }
     undoState = s.undo;
   }
@@ -540,16 +570,50 @@ function mark(op: Op, advance: boolean): void {
   });
 }
 
+const ORIENT: Record<OrientOp, (o: Orientation) => Orientation> = {
+  cw: (o) => turn(o, 90),
+  ccw: (o) => turn(o, -90),
+  half: (o) => turn(o, 180),
+  mirror: mirrorShown
+};
+
+/** Turn or mirror what is shown (every selected slide in the grid). Doesn't move on. */
+function orient(op: OrientOp): void {
+  if (!list.length) return;
+  const targets = view === 'grid' && selected.size ? [...selected] : [list[cursor]!];
+  for (const id of targets) {
+    const it = byId.get(id)!;
+    it.orientation = ORIENT[op](it.orientation);
+  }
+  message = targets.length > 1 ? `${fmt(targets.length)} slides turned` : '';
+  zoom = null;
+  pan = { x: 0, y: 0 };
+  redraw();
+  void enqueue(async () => {
+    try {
+      const r = await api<Reply>('/api/cull/orient', { captureIds: targets, op });
+      undoState = r.undo;
+      if (queued <= 1) {
+        applyChanges(r.changed, r.oriented);
+        redraw();
+      }
+    } catch (e) {
+      await resync(e as Error);
+    }
+  });
+}
+
 function undoRedo(which: 'undo' | 'redo'): void {
   void enqueue(async () => {
     try {
       const r = await api<Reply>(`/api/cull/${which}`, {});
-      applyChanges(r.changed);
+      applyChanges(r.changed, r.oriented);
       undoState = r.undo;
       if (!r.kind) message = which === 'undo' ? 'Nothing to undo' : 'Nothing to redo';
-      else message = `${which === 'undo' ? 'Undone' : 'Redone'}: ${r.changed.length} slide${r.changed.length === 1 ? '' : 's'}`;
+      const touched = [...new Set([...r.changed.map((c) => c.captureId), ...r.oriented.map((o) => o.captureId)])];
+      if (r.kind) message = `${which === 'undo' ? 'Undone' : 'Redone'}: ${touched.length} slide${touched.length === 1 ? '' : 's'}`;
       // Go to what changed, if it is shown.
-      const ids = r.changed.map((c) => c.captureId).filter((id) => list.includes(id));
+      const ids = touched.filter((id) => list.includes(id));
       if (ids.length) {
         cursor = Math.min(...ids.map((id) => list.indexOf(id)));
         anchor = cursor;
@@ -645,6 +709,18 @@ document.addEventListener('keydown', (e) => {
     case 'KeyZ':
       e.preventDefault();
       undoRedo(e.shiftKey ? 'redo' : 'undo');
+      return;
+    case 'KeyR':
+      e.preventDefault();
+      if (!e.repeat) orient(e.shiftKey ? 'ccw' : 'cw');
+      return;
+    case 'KeyU':
+      e.preventDefault();
+      if (!e.repeat) orient('half');
+      return;
+    case 'KeyM':
+      e.preventDefault();
+      if (!e.repeat) orient('mirror');
       return;
     case 'KeyG':
       setView('grid');

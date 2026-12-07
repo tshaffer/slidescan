@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { Db } from '../db.js';
 import { toCsv } from '../reports.js';
+import { describeOrientation } from '../process/orientation.js';
 import { cullCounts, cullItems, type CullItem } from './cull.js';
 
 /**
@@ -26,19 +27,24 @@ export function writeCullReport(db: Db, reportsDir: string): { dir: string; html
   fs.writeFileSync(
     path.join(dir, 'cull.csv'),
     toCsv(
-      ['batch', 'stem', 'capture_id', 'state', 'status', 'pending_tone', 'pending_cleanup', 'processed_jpeg'],
-      items.map((x) => [x.batch, x.stem, x.captureId, stateLabel(x), x.status, x.tone ? 'yes' : '', x.cleanup ? 'yes' : '', x.outputPath])
+      ['batch', 'stem', 'capture_id', 'state', 'status', 'pending_tone', 'pending_cleanup', 'orientation', 'orientation_changed', 'processed_jpeg'],
+      items.map((x) => [
+        x.batch, x.stem, x.captureId, stateLabel(x), x.status, x.tone ? 'yes' : '', x.cleanup ? 'yes' : '',
+        describeOrientation(x.orientation), x.orientation !== x.renderedOrientation ? 'yes' : '', x.outputPath
+      ])
     )
   );
   const batches = new Map<string, CullItem[]>();
   for (const x of items) batches.set(x.batch, [...(batches.get(x.batch) ?? []), x]);
   const byBatch = [...batches.entries()].map(([batch, xs]) => ({ batch, ...cullCounts(xs) }));
   const generatedAt = new Date().toISOString();
-  fs.writeFileSync(path.join(dir, 'cull.json'), JSON.stringify({ generatedAt, totals: c, byBatch }, null, 2));
+  const toRender = items.filter((x) => x.orientation !== x.renderedOrientation).length;
+  fs.writeFileSync(path.join(dir, 'cull.json'), JSON.stringify({ generatedAt, totals: c, orientationChanged: toRender, byBatch }, null, 2));
 
   const summary =
     `Cull: ${c.reviewed} of ${c.total} reviewed. Keep ${c.keep} · Discard ${c.discard} · Pending ${c.pending} ` +
-    `(tone ${c.tone}, cleanup ${c.cleanup}, both ${c.both}) · Not reviewed ${c.unreviewed}.`;
+    `(tone ${c.tone}, cleanup ${c.cleanup}, both ${c.both}) · Not reviewed ${c.unreviewed}.` +
+    (toRender ? ` Orientation changed on ${toRender}, not yet rendered (run process-render).` : '');
   const row = (name: string, x: ReturnType<typeof cullCounts>) =>
     `<tr><td>${name}</td><td>${x.total}</td><td>${x.keep}</td><td>${x.discard}</td><td>${x.pending}</td><td>${x.tone}</td><td>${x.cleanup}</td><td>${x.both}</td><td>${x.unreviewed}</td></tr>`;
   const html = `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>SlideScan — cull</title>

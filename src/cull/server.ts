@@ -6,10 +6,14 @@ import type { AddressInfo } from 'node:net';
 import sharp from 'sharp';
 import type { Db } from '../db.js';
 import { isInside } from '../features/sourceFiles.js';
+import { isOrientation, type Orientation } from '../process/orientation.js';
+import { orientImage } from '../process/orientImage.js';
 import { assertOutsideSource } from '../process/safety.js';
 import { ProcessService } from '../review/processView.js';
 import {
   applyCull,
+  applyOrientation,
+  ORIENT_OPS,
   CULL_OPS,
   CullError,
   cullCounts,
@@ -21,7 +25,8 @@ import {
   undoCull,
   type CullItem,
   type CullOp,
-  type CullResult
+  type CullResult,
+  type OrientOp
 } from './cull.js';
 
 /**
@@ -29,6 +34,10 @@ import {
  * imported): grid thumbnails and screen-size copies are made from them into the cache; full
  * size is the processed file itself. The camera original (hold \) comes from Phase 3's
  * analysis image. The browser asks by capture id only, never by path.
+ *
+ * A slide whose orientation was changed here still has its old processed JPEG until
+ * `process-render` runs. The browser then asks for its images with ?d=<orientation>: the
+ * turn from the rendered JPEG to the new orientation, applied to these copies only.
  *
  * As in the review server: the Host header must name this server, and changes must be JSON
  * POSTs whose Origin, if sent, is this server.
@@ -135,19 +144,28 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
       queue.shift()?.();
     }
   };
-  const derived = (x: CullItem, edge: number): Promise<string> => {
-    const target = path.join(imgDir, x.outputSha.slice(0, 2), `${x.outputSha}-${edge}.jpg`);
+  /** A copy of the processed JPEG: at most `edge` px (0: full size), turned by `d`. */
+  const derived = (x: CullItem, edge: number, d: Orientation = 1): Promise<string> => {
+    const target = path.join(imgDir, x.outputSha.slice(0, 2), `${x.outputSha}-${edge}${d === 1 ? '' : `-o${d}`}.jpg`);
     if (fs.existsSync(target)) return Promise.resolve(target);
     const pending = inflight.get(target);
     if (pending) return pending;
-    const p = slot(async () => {
-      if (fs.existsSync(target)) return target;
-      fs.mkdirSync(path.dirname(target), { recursive: true });
-      const temp = `${target}.${process.pid}.tmp`;
-      await sharp(outputFile(x), { failOn: 'truncated' }).resize(edge, edge, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality: edge <= TILE_EDGE ? 80 : 88 }).toFile(temp);
-      fs.renameSync(temp, target);
-      return target;
-    }).finally(() => inflight.delete(target));
+    const quality = edge && edge <= TILE_EDGE ? 80 : edge ? 88 : 92;
+    // A turned copy is made from the unturned one (made first, outside this slot).
+    const base = d === 1 ? Promise.resolve(outputFile(x)) : edge ? derived(x, edge) : Promise.resolve(outputFile(x));
+    const p = base
+      .then((from) =>
+        slot(async () => {
+          if (fs.existsSync(target)) return target;
+          fs.mkdirSync(path.dirname(target), { recursive: true });
+          const temp = `${target}.${process.pid}.tmp`;
+          if (d === 1) await sharp(from, { failOn: 'truncated' }).resize(edge, edge, { fit: 'inside', withoutEnlargement: true }).jpeg({ quality }).toFile(temp);
+          else await (await orientImage(fs.readFileSync(from), d)).jpeg({ quality }).toFile(temp);
+          fs.renameSync(temp, target);
+          return target;
+        })
+      )
+      .finally(() => inflight.delete(target));
     inflight.set(target, p);
     return p;
   };
@@ -158,7 +176,7 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
   };
   const reply = (result: CullResult | null) => {
     byId = new Map(cullItems(db).map((x) => [x.captureId, x]));
-    return { changed: result?.changed ?? [], kind: result?.kind ?? null, ...state() };
+    return { changed: result?.changed ?? [], oriented: result?.oriented ?? [], kind: result?.kind ?? null, ...state() };
   };
 
   const handle = async (req: http.IncomingMessage, res: http.ServerResponse): Promise<void> => {
@@ -190,10 +208,12 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
       if (img) {
         const x = item(decodeURIComponent(img[1]!));
         const kind = img[2]!;
+        const dParam = Number(url.searchParams.get('d') ?? 1);
+        const d: Orientation = isOrientation(dParam) ? dParam : 1;
         let file: string | null;
-        if (kind === 'tile') file = await derived(x, TILE_EDGE);
-        else if (kind === 'screen') file = await derived(x, SCREEN_EDGE);
-        else if (kind === 'full') file = outputFile(x);
+        if (kind === 'tile') file = await derived(x, TILE_EDGE, d);
+        else if (kind === 'screen') file = await derived(x, SCREEN_EDGE, d);
+        else if (kind === 'full') file = d === 1 ? outputFile(x) : await derived(x, 0, d);
         else file = await processing.image(x.captureId, 'original');
         if (!file || !fs.existsSync(file)) throw new HttpError(404, 'No image for this slide');
         // Processed images are named by their content (?v=sha), so the browser may keep them.
@@ -217,6 +237,13 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
         const op = String(body.op) as CullOp;
         if (!CULL_OPS.includes(op)) throw new HttpError(400, `op must be one of ${CULL_OPS.join(', ')}`);
         return send(res, 200, reply(applyCull(db, ids as string[], op)));
+      }
+      case '/api/cull/orient': {
+        const ids = body.captureIds;
+        if (!Array.isArray(ids) || !ids.length || ids.length > 5000 || ids.some((v) => typeof v !== 'string')) throw new HttpError(400, 'captureIds: 1–5000 capture ids');
+        const op = String(body.op) as OrientOp;
+        if (!ORIENT_OPS.includes(op)) throw new HttpError(400, `op must be one of ${ORIENT_OPS.join(', ')}`);
+        return send(res, 200, reply(applyOrientation(db, ids as string[], op)));
       }
       case '/api/cull/undo':
         return send(res, 200, reply(undoCull(db)));

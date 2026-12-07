@@ -4,10 +4,12 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import sharp from 'sharp';
 import { setDecisions } from '../src/decisions/decisions.js';
-import { applyCull, CullError, cullCounts, cullItems, cullUndoAvailability, getCullState, loadCullPlace, planCull, redoCull, saveCullPlace, undoCull, type CullState } from '../src/cull/cull.js';
+import { applyCull, applyOrientation, CullError, cullCounts, cullItems, cullUndoAvailability, getCullState, loadCullPlace, planCull, redoCull, saveCullPlace, undoCull, type CullState } from '../src/cull/cull.js';
 import { writeCullReport } from '../src/cull/report.js';
 import { startCullServer, TILE_EDGE } from '../src/cull/server.js';
 import { undoAvailability } from '../src/decisions/decisions.js';
+import { mapPoint, ORIENTATION_CODES, orientationOps, relativeOrientation } from '../src/process/orientation.js';
+import { getSettings } from '../src/process/settings.js';
 import { createSandbox, stem, writePair, type Sandbox } from './helpers.js';
 
 const st = (status: CullState['status'], tone = false, cleanup = false): CullState => ({ captureId: 'x', status, tone, cleanup });
@@ -37,6 +39,20 @@ describe('culling: states', () => {
     assert.deepEqual(planCull(mixed, 'tone').map((s) => s.tone), [true, true]);
     const all = [{ ...st('pending', true), captureId: 'a' }, { ...st('pending', true, true), captureId: 'b' }];
     assert.deepEqual(planCull(all, 'tone').map((s) => [s.status, s.tone, s.cleanup]), [['unreviewed', false, false], ['pending', false, true]]);
+  });
+
+  test('relative orientation: the rendered image turned by it is the image in the new orientation', () => {
+    const [w, h] = [5, 3];
+    for (const from of ORIENTATION_CODES)
+      for (const to of ORIENTATION_CODES) {
+        const d = relativeOrientation(from, to);
+        const [fw, fh] = orientationOps(from).rotate % 180 ? [h, w] : [w, h];
+        for (const [x, y] of [[0, 0], [4, 0], [1, 2], [3, 1]] as const) {
+          const a = mapPoint(from, x, y, w, h);
+          assert.deepEqual(mapPoint(d, a.x, a.y, fw, fh), mapPoint(to, x, y, w, h), `${from} → ${to}`);
+        }
+      }
+    assert.equal(relativeOrientation(3, 3), 1);
   });
 
   test('counts', () => {
@@ -108,6 +124,47 @@ describe('culling: stored decisions, undo and the screen', () => {
     assert.match(fs.readFileSync(path.join(r.dir, 'cull.csv'), 'utf8'), /pending: tone/);
   });
 
+  test('orientation: R / M change the setting, undo with the cull log, and mark the slide for rendering again', () => {
+    applyCull(sandbox.db, [ids[0]!], 'keep');
+    const r = applyOrientation(sandbox.db, [ids[0]!], 'cw')!;
+    assert.deepEqual(r.oriented.find((o) => o.captureId === ids[0]), { captureId: ids[0], orientation: 6 });
+    const item = () => cullItems(sandbox.db).find((x) => x.captureId === ids[0])!;
+    assert.deepEqual([item().orientation, item().renderedOrientation], [6, 1]);
+    assert.deepEqual(
+      { o: getSettings(sandbox.db, ids[0]!).orientation, c: getSettings(sandbox.db, ids[0]!).orientationConfirmed },
+      { o: 6, c: true }
+    );
+    // Other slides in the batch had no setting: pinned where they were rendered, not labels.
+    assert.deepEqual([getSettings(sandbox.db, ids[1]!).orientation, getSettings(sandbox.db, ids[1]!).orientationConfirmed], [1, false]);
+    assert.equal(cullItems(sandbox.db).filter((x) => x.orientation !== x.renderedOrientation).length, 1);
+
+    applyOrientation(sandbox.db, [ids[0]!], 'mirror');
+    assert.equal(item().orientation, 5, 'mirror what is shown after a clockwise turn');
+    applyOrientation(sandbox.db, [ids[0]!, ids[1]!], 'half');
+    assert.deepEqual([item().orientation, getSettings(sandbox.db, ids[1]!).orientation], [7, 3]);
+    assert.throws(() => applyOrientation(sandbox.db, [ids[3]!], 'cw'), CullError);
+
+    undoCull(sandbox.db); // the two-slide half turn
+    assert.deepEqual([item().orientation, getSettings(sandbox.db, ids[1]!).orientation], [5, 1]);
+    undoCull(sandbox.db);
+    undoCull(sandbox.db); // the first turn, with the pins
+    assert.equal(item().orientation, 1);
+    assert.equal(getSettings(sandbox.db, ids[0]!).orientation, null);
+    assert.equal(getSettings(sandbox.db, ids[1]!).orientation, null);
+    assert.equal(item().status, 'keep', 'the earlier mark is untouched');
+    redoCull(sandbox.db);
+    assert.equal(item().orientation, 6);
+    assert.equal(getCullState(sandbox.db, ids[0]!).status, 'keep');
+    undoCull(sandbox.db);
+    undoCull(sandbox.db); // the keep
+    assert.equal(item().status, 'unreviewed');
+
+    applyOrientation(sandbox.db, [ids[2]!], 'ccw');
+    const rep = writeCullReport(sandbox.db, path.join(path.dirname(sandbox.root), 'reports'));
+    assert.match(rep.summary, /Orientation changed on 1/);
+    assert.match(fs.readFileSync(path.join(rep.dir, 'cull.csv'), 'utf8'), /turned 270°,yes/);
+  });
+
   test('the server lists slides, marks them, serves thumbnails, and refuses other sites', async () => {
     const server = await startCullServer({
       db: sandbox.db,
@@ -139,6 +196,17 @@ describe('culling: stored decisions, undo and the screen', () => {
       const meta = await sharp(Buffer.from(await tile.arrayBuffer())).metadata();
       assert.equal(Math.max(meta.width!, meta.height!), Math.min(TILE_EDGE, 1200));
       assert.equal((await fetch(`${base}/cull/img/${ids[3]}/tile`)).status, 404, 'not a culled slide');
+
+      // A turned slide: its copies are turned until it is rendered again.
+      const o = (await (await post('/api/cull/orient', { captureIds: [first.captureId], op: 'cw' })).json()) as { oriented: Array<{ captureId: string; orientation: number }> };
+      assert.equal(o.oriented.find((x) => x.captureId === first.captureId)!.orientation, 6);
+      assert.equal((await post('/api/cull/orient', { captureIds: [first.captureId], op: 'flip' })).status, 400);
+      for (const kind of ['tile', 'full'] as const) {
+        const turned = await sharp(Buffer.from(await (await fetch(`${base}/cull/img/${first.captureId}/${kind}?v=${first.outputSha}&d=6`)).arrayBuffer())).metadata();
+        assert.ok(turned.height! > turned.width!, `${kind} turned a quarter`);
+      }
+      assert.equal((await post('/api/cull/undo', {})).status, 200);
+      assert.equal(getSettings(sandbox.db, first.captureId).orientation, null);
       assert.equal((await fetch(`${base}/cull/img/..%2F..%2Fetc/full`)).status, 404);
     } finally {
       await server.close();

@@ -403,6 +403,20 @@ const migrations: string[] = [
     filters_json TEXT,
     updated_at TEXT NOT NULL
   );
+  `,
+  // Orientation fixes made on the culling screen: the person's orientation setting before
+  // and after (JSON {orientation, confirmed, unclear}), in the cull log so Z undoes them.
+  // The setting itself lives in process_settings, written through the decision log.
+  `
+  CREATE TABLE cull_orient_events (
+    event_id TEXT PRIMARY KEY,
+    action_id TEXT NOT NULL REFERENCES cull_actions(action_id),
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    orient_json TEXT NOT NULL,
+    prev_orient_json TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX cull_orient_events_action ON cull_orient_events(action_id);
   `
 ];
 
@@ -431,7 +445,28 @@ function migrate(db: Db): void {
   }
 }
 
+const depth = new WeakMap<Db, number>();
+
+/** Run fn in a transaction. A nested call joins the outer one (its error rolls back the whole). */
 export function transaction<T>(db: Db, fn: () => T): T {
+  const d = depth.get(db) ?? 0;
+  if (d > 0) {
+    depth.set(db, d + 1);
+    try {
+      return fn();
+    } finally {
+      depth.set(db, d);
+    }
+  }
+  depth.set(db, 1);
+  try {
+    return outerTransaction(db, fn);
+  } finally {
+    depth.set(db, 0);
+  }
+}
+
+function outerTransaction<T>(db: Db, fn: () => T): T {
   db.exec('BEGIN');
   try {
     const result = fn();

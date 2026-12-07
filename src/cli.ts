@@ -22,6 +22,7 @@ import { startReviewServer } from './review/server.js';
 import { buildExceptionsReport, writeExceptionsReport } from './process/exceptionsReport.js';
 import { checkOutputs, manifestSummary, qcSummary, writeManifest, writeManifestCheck, writePhase3Report, writeQcReport } from './process/stageE.js';
 import { dustSummary, runDustCheck } from './dust/dustCheck.js';
+import { cullItems } from './cull/cull.js';
 import { startCullServer } from './cull/server.js';
 import { writeCullReport } from './cull/report.js';
 import { FAR_DETECTOR_VERSION, HASH_THRESHOLD, runFarSearch } from './duplicates/collection.js';
@@ -87,7 +88,8 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        not yet inventoried out of the source check (e.g. TAaron-1).
   cull                 Culling screen (http://127.0.0.1:<port>/cull): Grid, Loupe and Full screen over the
                        processed slides kept in Phase 2. Keep / Discard / Pending (tone, cleanup) by key;
-                       nothing is moved or deleted.  --port <n> (default 4510)
+                       nothing is moved or deleted. R / ⇧R / U / M change a slide's orientation; its JPEG
+                       is made again by process-render.  --port <n> (default 4510)
   cull-report          Write <reports>/cull/ (cull.csv, cull.html): every slide's culling state and counts.
   dust-check           Read-only: is some dust on the scanning rig (sensor, SlideSnap) rather than on the
                        slides? Stacks the camera JPEGs in camera-frame position, in runs of consecutive
@@ -793,7 +795,10 @@ async function cullCommand(db: Db, config: ReturnType<typeof loadConfig>, port: 
     process.once('SIGTERM', () => resolve());
   });
   await server.close();
-  process.stdout.write('Culling screen stopped.\n');
+  const toRender = cullItems(db).filter((x) => x.orientation !== x.renderedOrientation).length;
+  process.stdout.write(
+    `Culling screen stopped.${toRender ? `\n${toRender} slide(s) have a changed orientation. Make their JPEGs again with: pnpm inventory process-render` : ''}\n`
+  );
   return 0;
 }
 

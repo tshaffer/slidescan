@@ -46,6 +46,30 @@ export function mirrorShown(o: Orientation): Orientation {
   return fromOps(-OPS[o].rotate, !OPS[o].mirror);
 }
 
+/**
+ * The orientation that turns an image shown in `from` into the same image shown in `to`
+ * (applied to the `from` image, mirror first, then turn). Used to show a rendered output
+ * in a new orientation without rendering it again.
+ */
+export function relativeOrientation(from: Orientation, to: Orientation): Orientation {
+  const w = 3;
+  const h = 2;
+  const probes = [
+    { x: 0, y: 0 },
+    { x: 2, y: 0 },
+    { x: 0, y: 1 }
+  ];
+  const fromSize = OPS[from].rotate % 180 ? { w: h, h: w } : { w, h };
+  return ORIENTATION_CODES.find((d) =>
+    probes.every((p) => {
+      const a = mapPoint(from, p.x, p.y, w, h);
+      const viaFrom = mapPoint(d, a.x, a.y, fromSize.w, fromSize.h);
+      const direct = mapPoint(to, p.x, p.y, w, h);
+      return viaFrom.x === direct.x && viaFrom.y === direct.y;
+    })
+  )!;
+}
+
 export function describeOrientation(o: Orientation): string {
   const { rotate, mirror } = OPS[o];
   if (!rotate) return mirror ? 'mirrored' : 'as scanned';

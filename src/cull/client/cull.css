@@ -33,6 +33,9 @@ main.grid { overflow-y: auto; }
 .badge.discard { background: #c62828; }
 .badge.pending { background: #ef8f00; }
 .badge.none { background: #555; }
+.badge.orient { background: #1565c0; margin-left: 3px; }
+.tile .badge.orient { left: auto; right: 8px; margin-left: 0; }
+.chip.orient { background: #1d4f8a; }
 
 main.loupe { background: #111; }
 .stage { position: absolute; inset: 0 0 34px 0; overflow: hidden; display: flex; align-items: center; justify-content: center; }
