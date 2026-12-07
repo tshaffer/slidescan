@@ -16,6 +16,7 @@ import { ensureCalibrationSample, runSuggestions } from './process/suggest.js';
 import { writeProcessReport } from './process/report.js';
 import { runRender } from './process/renderRun.js';
 import { writeComparisonSheet } from './process/sheet.js';
+import { writeToneSheet } from './process/toneSheet.js';
 import { writeFinalReport } from './final/report.js';
 import { exportDecisions } from './decisions/export.js';
 import { startReviewServer } from './review/server.js';
@@ -90,6 +91,9 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        processed slides kept in Phase 2. Keep / Discard / Pending (tone, cleanup) by key;
                        nothing is moved or deleted. R / ⇧R / U / M change a slide's orientation; its JPEG
                        is made again by process-render.  --port <n> (default 4510)
+  tone-sheet           Tone calibration (evaluation only): about 40 Pending: tone slides plus 8 Keep
+                       controls, each five ways (as now, two softer JPEG curves, from the RAW, RAW soft):
+                       <reports>/tone-sheet/tone-sheet.html. Changes no setting or processed JPEG.
   cull-report          Write <reports>/cull/ (cull.csv, cull.html): every slide's culling state and counts.
   dust-check           Read-only: is some dust on the scanning rig (sensor, SlideSnap) rather than on the
                        slides? Stacks the camera JPEGs in camera-frame position, in runs of consecutive
@@ -188,6 +192,8 @@ async function main(): Promise<number> {
         return await processFinalCommand(db, config, values['storage-root'] ?? 'slides', (values.exclude ?? '').split(',').map((x) => x.trim()).filter(Boolean), Number(values.concurrency ?? 3));
       case 'cull':
         return await cullCommand(db, config, Number(values.port ?? 4510));
+      case 'tone-sheet':
+        return await toneSheetCommand(db, config);
       case 'cull-report':
         return cullReportCommand(db, config);
       case 'dust-check':
@@ -627,6 +633,19 @@ function progress(): (phase: string, done: number, total: number) => void {
     last = Date.now();
     process.stderr.write(`\r  ${phase}: ${done}/${total}   `);
   };
+}
+
+async function toneSheetCommand(db: Db, config: ReturnType<typeof loadConfig>): Promise<number> {
+  if (!fs.existsSync(config.sourceRoot)) {
+    process.stderr.write(`Source root not found: ${config.sourceRoot}\n(Is the drive connected?)\n`);
+    return 1;
+  }
+  const r = await writeToneSheet(db, { sourceRoot: config.sourceRoot, reportsDir: config.reportsDir, onProgress: progress() });
+  process.stderr.write('\n');
+  process.stdout.write(
+    `Tone sheet: ${r.slides} slides\n  ${r.html}\n` + (r.errors.length ? `${r.errors.length} error(s):\n${r.errors.map((e) => `  ${e}`).join('\n')}\n` : '')
+  );
+  return r.errors.length ? 2 : 0;
 }
 
 async function processSheetCommand(db: Db, config: ReturnType<typeof loadConfig>): Promise<number> {
