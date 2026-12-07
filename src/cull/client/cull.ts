@@ -5,7 +5,7 @@ import { mirrorShown, orientationOps, relativeOrientation, turn, type Orientatio
 type Status = 'unreviewed' | 'keep' | 'discard' | 'pending';
 type Op = 'keep' | 'discard' | 'unreviewed' | 'tone' | 'cleanup';
 type View = 'grid' | 'loupe';
-type Show = 'all' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup' | 'reoriented';
+type Show = 'all' | 'notDiscarded' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup' | 'reoriented';
 type OrientOp = 'cw' | 'ccw' | 'half' | 'mirror';
 
 interface Item {
@@ -38,6 +38,7 @@ interface Reply {
 
 const SHOW_LABEL: Record<Show, string> = {
   all: 'All',
+  notDiscarded: 'Not discarded',
   unreviewed: 'Not reviewed',
   keep: 'Keep',
   discard: 'Discard',
@@ -103,6 +104,8 @@ function matches(it: Item): boolean {
       return it.status === 'pending' && it.cleanup;
     case 'reoriented':
       return reoriented(it);
+    case 'notDiscarded':
+      return it.status !== 'discard';
     default:
       return it.status === show;
   }
