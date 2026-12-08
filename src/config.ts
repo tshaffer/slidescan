@@ -14,8 +14,8 @@ export interface Config {
   excludeDirs: string[];
 }
 
-export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slide Processed';
-export const DEFAULT_CLEANED_DIR = '/Volumes/ShMedia/Tedography/Slide Cleaned';
+export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slides/Processed';
+export const DEFAULT_CLEANED_DIR = '/Volumes/ShMedia/Tedography/Slides/Cleaned';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 

@@ -96,7 +96,7 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        controls, each five ways (as now, two softer JPEG curves, from the RAW, RAW soft):
                        <reports>/tone-sheet/tone-sheet.html. Changes no setting or processed JPEG.
   cleanup-run          Speck removal for the Pending: cleanup slides: cleaned copies of the processed JPEGs
-                       in <cleanedDir> (default /Volumes/ShMedia/Tedography/Slide Cleaned; the processed
+                       in <cleanedDir> (default /Volumes/ShMedia/Tedography/Slides/Cleaned; the processed
                        JPEGs are never changed) and a review sheet, <reports>/cleanup/cleanup-sheet.html.
                        Slides already cleaned are skipped.  --force redoes them; --limit <n> does the first n.
   cull-report          Write <reports>/cull/ (cull.csv, cull.html): every slide's culling state and counts.

@@ -67,5 +67,5 @@ export async function writePair(folder: string, stem: string): Promise<void> {
 export const stem = (n: number): string => `DSC${String(n).padStart(5, '0')}`;
 
 /** A real ARW from the scanned collection, if the drive is connected. */
-export const sampleArw = '/Volumes/ShMedia/Tedography/Slide Scans/T001/DSC02587.ARW';
-export const sampleJpeg = '/Volumes/ShMedia/Tedography/Slide Scans/T001/DSC02587.JPG';
+export const sampleArw = '/Volumes/ShMedia/Tedography/Slides/Scans/T001/DSC02587.ARW';
+export const sampleJpeg = '/Volumes/ShMedia/Tedography/Slides/Scans/T001/DSC02587.JPG';

@@ -408,7 +408,7 @@ ${list(v.unreadable.map((u) => `unreadable: ${u.path} (${u.message})`))}${list(v
 ${v.hiddenChanged.length ? `<p>Hidden macOS files changed (metadata, not image content): ${v.hiddenChanged.length}</p>${list(v.hiddenChanged.map((h) => `${h.path} (${h.modified})`))}` : ''}
 ${m.left.length ? `<h2>Left out of the manifest (${m.left.length})</h2>${list(m.left.map((l) => `${l.batch} / ${l.stem}: ${l.why}`))}` : ''}
 <h2>For the import</h2>
-<ul><li>The manifest's originals are relative to the <b>Slide Scans</b> folder; Tedography needs a storage root with the id <code>${esc(m.storageRootId)}</code> pointing there.</li>
+<ul><li>The manifest's originals are relative to the <b>Slides/Scans</b> folder; Tedography needs a storage root with the id <code>${esc(m.storageRootId)}</code> pointing there.</li>
 <li>Tedography copies each processed JPEG into <code>&lt;ARW folder&gt;/.tedography-display/</code> inside the scan folders, by design. Run this report before the import; afterwards those folders are expected.</li>
 <li>No dates are written: every entry's historical date is empty, and the scanner's clock date stays evidence only.</li></ul>
 </body></html>`;
