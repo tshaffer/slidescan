@@ -184,7 +184,7 @@ function helpText(): string {
       <b>Move</b>: ← → capture · [ ] group · { } unresolved group · <b>Look</b>: Tab flicker · + − zoom (or wheel) · drag to pan · A actual pixels · F fit<br>${common}</div>`;
   }
   return `<div class="help"><b>Decide</b> (then moves on): K keep · X reject · ⇧X reject with a reason · D duplicate (of its jam group's keeper, or pick a neighbor) ·
-    ? needs review · 0 undecided · ⇧K keep every undecided capture in this batch<br>
+    ? needs review · 0 undecided · ⇧K keep every undecided capture in this batch · ⇧Delete reject every undecided capture in this batch<br>
     <b>Move</b>: arrows · [ ] previous / next undecided · Home / End · <b>Filter</b>: U undecided only · F flagged only (grid) · use the menus above the grid<br>
     ${currentView === 'loupe' ? '<b>Look</b>: + − zoom (or wheel) · drag to pan · A actual pixels · F fit<br>' : ''}${common}</div>`;
 }
@@ -1119,7 +1119,7 @@ function decide(decision: string): void {
   void act('/api/decide', { captureId: t.captureId, decision }, { advance: decision !== 'undecided' });
 }
 
-function bulkKeepBatch(): void {
+function bulkDecideBatch(decision: 'keep' | 'reject'): void {
   const c = current();
   if (!c) return;
   const ids = captures.filter((x) => x.batch === c.batch && x.decision === 'undecided').map((x) => x.captureId);
@@ -1128,8 +1128,9 @@ function bulkKeepBatch(): void {
     render();
     return;
   }
-  if (!window.confirm(`Keep all ${ids.length} undecided captures in ${c.batch}?\n\nCaptures already decided are not changed. One Z undoes it.`)) return;
-  void act('/api/decide-many', { captureIds: ids, decision: 'keep', label: `keep every undecided capture in ${c.batch}` });
+  const verb = decision === 'keep' ? 'Keep' : 'Reject';
+  if (!window.confirm(`${verb} all ${ids.length} undecided captures in ${c.batch}?\n\nCaptures already decided are not changed. One Z undoes it.`)) return;
+  void act('/api/decide-many', { captureIds: ids, decision, label: `${verb.toLowerCase()} every undecided capture in ${c.batch}` });
 }
 
 /** Accept the suggested keeper in every rescan group that is part of a run scanned twice: one action, one Z. */
@@ -1297,7 +1298,10 @@ function listKey(key: string): boolean {
       decide('reject');
       return true;
     case 'K':
-      bulkKeepBatch();
+      bulkDecideBatch('keep');
+      return true;
+    case 'ShiftBackspace':
+      bulkDecideBatch('reject');
       return true;
     case 'u':
     case 'U':
@@ -1327,7 +1331,7 @@ window.addEventListener('keydown', (e) => {
     e.preventDefault();
     return;
   }
-  const key = e.key === 'Enter' && e.shiftKey ? 'ShiftEnter' : e.key;
+  const key = e.key === 'Enter' && e.shiftKey ? 'ShiftEnter' : e.key === 'Backspace' && e.shiftKey ? 'ShiftBackspace' : e.key;
   let handled = currentView === 'process' ? false : currentView === 'orient' ? orientKey(key) : currentView === 'duplicates' ? duplicatesKey(key) : listKey(key);
   if (!handled) {
     handled = true;
