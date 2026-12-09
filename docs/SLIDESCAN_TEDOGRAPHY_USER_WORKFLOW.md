@@ -183,15 +183,19 @@ There are **two fundamentally different outcomes**, regardless of whether you wo
 
 Choose this for serious tonal recovery (especially clipped JPEG highlights), local Lightroom/Camera Raw masks, or substantial retouching when you want the improved result to become **the existing slide's normal image**.
 
-1. **Identify the slide** in Tedography or SlideScan (e.g. `TBatch-2/DSC04579`). Work on a **copy** of the ARW, such as an Edit Queue export or an ARW copied to a working folder like your Desktop.
-   - **Not the master in `Slides/Scans`.**
-   - **Not the ARW inside `Slides/Library` either.** Camera Raw saves its settings as an `.xmp` file beside the ARW it opens, and Lightroom can too. Opening the managed ARW would leave stray files in Tedography's storage.
+1. **Identify the slide, and copy its ARW yourself.** Find the slide in Tedography or SlideScan (e.g. `TBatch-2/DSC04579`). Neither tool makes the working copy; you make it in Finder.
+   - In `Slides/Hand Edits`, make the folders `<batch>/work/` if they aren't there yet, e.g. `Slides/Hand Edits/TBatch-2/work/`.
+   - Copy the slide's ARW into it, from `Slides/Scans/<batch>/` or, once it's staged, `Slides/Library/<batch>/`. Copying reads the source and changes nothing.
+   - **Edit only that copy.** Never open the ARW in `Slides/Scans` (the master) or `Slides/Library` (Tedography's storage) in Camera Raw or Lightroom. Camera Raw saves its settings as an `.xmp` file beside the ARW it opens, and Lightroom can too, which would leave stray files there.
+   - In Lightroom, bring the copy in with **Add**, not Copy or Move, so it stays in `work/`.
+   - **Don't use an Edit Queue export for this.** That starts Workflow C: Tedography then waits for an `_edited` file to come back as a separate photo, while this workflow replaces the display with `display-register` instead.
+   - Keeping the copy in `work/` keeps the ARW and its `.xmp` with the finished JPEG, where step 4 wants them and where backerUpper backs them up (Slide Hand Edits).
 2. **Open the RAW in Lightroom Classic or Adobe Camera Raw.** Apply highlight/shadow recovery, white balance, exposure, local masks, etc.
 3. **Recreate orientation/crop as necessary.** By default, opening an ARW in Camera Raw does **not** carry over SlideScan's orientation, mirroring, deskew, crop, or auto-cleanup. Claude prepared an **experimental XMP sidecar test**, but the Phase 4 plan does not implement production sidecar generation. Until proven, use SlideScan's processed JPEG as a visual reference.
 4. For complex scratches or pitting, continue in Photoshop. Save a **layered PSD** if you want a revisable working file.
    - **Keep the RAW edit too.** Your RAW adjustments exist only as Lightroom catalog edits or as the `.xmp` sidecar beside your working copy of the ARW. Without them, the restoration can't be revised later.
    - **Lightroom:** keep the catalog, and its backups.
-   - **Camera Raw:** keep the working ARW copy together with its `.xmp`, e.g. in `Slides/Hand Edits/<batch>/work/`.
+   - **Camera Raw:** keep the working ARW copy together with its `.xmp` in `Slides/Hand Edits/<batch>/work/`, where step 1 put it.
    - The Photoshop and Lightroom work should be preserved independently of Tedography.
 5. **Export a full-resolution, upright JPEG** into `/Volumes/ShMedia/Tedography/Slides/Hand Edits/`, in a subfolder named for the batch, e.g. `Slides/Hand Edits/TBatch-2/DSC04579.jpg`.
    - The name is for your convenience; registration names the slide separately.
