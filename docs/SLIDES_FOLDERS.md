@@ -115,7 +115,9 @@ Today it holds:
 - `DSC04587.JPG` (a hand-cleaned file for a slide later rejected);
 - a README.
 
-**Who writes it:** only you, from Photoshop, Lightroom, Camera Raw or another editor. SlideScan never writes, renames or deletes anything here.
+**Who writes it:**
+- **You**, from Photoshop, Lightroom, Camera Raw or another editor.
+- **SlideScan's `raw-edit`**, only in `<batch>/work/` (or a `--dest` you name): it copies a slide's ARW there (verified, never overwriting) and writes a Camera Raw sidecar (`<stem>.xmp`) with SlideScan's orientation and crop. It replaces a sidecar only if it's its own, byte for byte, unedited; anything else is left alone. It never renames or deletes anything, and never touches the finished JPEGs.
 - **New version, new name** (`_v2`, `_v3`): never save over a registered JPEG.
 - **No "trial" outputs:** a trial-version export (with a watermark) isn't a finished display.
 
@@ -137,7 +139,8 @@ Tedography isn't affected by deletions here: it keeps its own copy of any displa
 
 **Also relevant:**
 - **Keep the RAW edits for RAW restorations** (the Lightroom catalog, or the working ARW plus `.xmp`). Without them a restoration can't be revised.
-- **Never open the ARW in `Library` or `Scans` in Camera Raw.** It writes an `.xmp` beside the file it opens. Work on a copy here instead.
+- **Never open the ARW in `Library` or `Scans` in Camera Raw.** It writes an `.xmp` beside the file it opens. Work on a copy here instead: `raw-edit` makes one.
+- SlideScan records each sidecar it wrote (path and hash) in its database, table `raw_edit_files`, which is how it knows a sidecar is still its own.
 
 ---
 
@@ -211,6 +214,6 @@ Tedography isn't affected by deletions here: it keeps its own copy of any displa
 | | Scans | Processed | Cleaned | Hand Edits | Library | Pilot |
 |---|---|---|---|---|---|---|
 | **You (Finder, editors)** | add new scans only | read | read | write, delete | read only | delete when done |
-| **SlideScan** | read | write | write (never over a registered file) | read | add ARWs only, never overwrite | wrote ARWs (pilot) |
+| **SlideScan** | read | write | write (never over a registered file) | read; `raw-edit` adds working ARWs and sidecars in `work/` | add ARWs only, never overwrite | wrote ARWs (pilot) |
 | **Tedography** | — | read on import | read on import | read on import | write, trash | pilot only |
 | **backerUpper** | read | — | — | read | read | — |

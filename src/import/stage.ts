@@ -117,7 +117,7 @@ export function checkRoot(rootPath: string, protectedDirs: Record<string, string
 }
 
 /** Copy to a temporary name beside the destination, verify both hashes, then rename; never overwrite. */
-async function copyVerified(source: string, dest: string, expectedSha: string): Promise<{ bytes: number; mtimeMs: number }> {
+export async function copyVerified(source: string, dest: string, expectedSha: string): Promise<{ bytes: number; mtimeMs: number }> {
   fs.mkdirSync(path.dirname(dest), { recursive: true });
   const temp = path.join(path.dirname(dest), `.${path.basename(dest)}.${process.pid}.tmp`);
   try {

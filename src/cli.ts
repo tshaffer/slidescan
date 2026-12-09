@@ -33,6 +33,7 @@ import path from 'node:path';
 import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregisterDisplay } from './import/displays.js';
 import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup } from './import/stage.js';
 import { importStatus, readTedographyAssets, statusSummary, StatusError, writeStatusReport } from './import/status.js';
+import { prepareRawEdits, RawEditError, rawEditSummary } from './rawEdit/prepare.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -139,6 +140,13 @@ Phase 4 (import into Tedography; never writes to the scans):
                        --root-id <id> (default slides); --tedography-env <file> (default
                        ~/src/tedography/apps/api/.env, for MONGODB_URI); --tedography-db <name> (default: the
                        database in MONGODB_URI)
+  raw-edit <batch/stem>...
+                       A ready-to-edit RAW/XMP pair for Lightroom or Camera Raw: copies each slide's ARW
+                       (verified, never overwriting) into <handEditsDir>/<batch>/work/ and writes a Camera
+                       Raw sidecar beside it that opens it turned, mirrored, straightened and cropped as
+                       SlideScan rendered it (no tone settings). An existing sidecar is never replaced unless
+                       it's SlideScan's own, unedited.  --dest <folder> puts the pairs there instead;
+                       --dry-run. Never in or around Slides/Scans, an import root, Processed or Cleaned.
 
 Options:
   --root <path>        Source root (default: sourceRoot in slidescan.config.json)
@@ -262,6 +270,8 @@ async function main(): Promise<number> {
       case 'stage-import':
       case 'import-status':
         return await phase4Command(db, config, command, argument, argument2, values);
+      case 'raw-edit':
+        return await rawEditCommand(db, config, positionals.slice(1), values);
       default:
         process.stderr.write(`Unknown command: ${command}\n\n${usage}`);
         return 1;
@@ -927,6 +937,32 @@ function cullReportCommand(db: Db, config: ReturnType<typeof loadConfig>): numbe
 
 function list(v: string | undefined): string[] {
   return (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+async function rawEditCommand(db: Db, config: ReturnType<typeof loadConfig>, slides: string[], values: { dest?: string; 'dry-run'?: boolean }): Promise<number> {
+  if (!slides.length) {
+    process.stderr.write('Usage: raw-edit <batch/stem>... [--dest <folder>] [--dry-run]\n');
+    return 1;
+  }
+  const protectedDirs: Record<string, string> = { 'Tedography import root': config.importRoot, 'processed JPEGs': config.processedDir, 'cleaned JPEGs': config.cleanedDir };
+  for (const r of allRows<{ root_id: string; root_path: string }>(db, 'SELECT root_id, root_path FROM import_roots')) protectedDirs[`Tedography import root ${r.root_id}`] = r.root_path;
+  try {
+    const lines = await prepareRawEdits(db, slides, {
+      sourceRoot: config.sourceRoot,
+      handEditsDir: config.handEditsDir,
+      protectedDirs,
+      dest: values.dest ? path.resolve(expandHome(values.dest)) : undefined,
+      dryRun: values['dry-run'] === true
+    });
+    process.stdout.write(`${rawEditSummary(lines, values['dry-run'] === true)}\n`);
+    return lines.some((l) => !l.ok) ? 2 : 0;
+  } catch (error) {
+    if (error instanceof RawEditError) {
+      process.stderr.write(`${error.message}\n`);
+      return 1;
+    }
+    throw error;
+  }
 }
 
 async function phase4Command(

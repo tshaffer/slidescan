@@ -463,6 +463,21 @@ const migrations: string[] = [
     copied_at TEXT NOT NULL,
     PRIMARY KEY (root_id, capture_id)
   );
+  `,
+  // Working RAW copies for hand editing, and the Camera Raw sidecars written for them.
+  `
+  CREATE TABLE raw_edit_files (
+    xmp_path TEXT PRIMARY KEY,         -- absolute path of the sidecar SlideScan wrote
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    arw_path TEXT NOT NULL,            -- absolute path of the working ARW copy beside it
+    arw_sha256 TEXT NOT NULL,
+    xmp_sha256 TEXT NOT NULL,          -- the sidecar as SlideScan wrote it; anything else is someone's edit
+    settings_hash TEXT NOT NULL,       -- the Phase 3 settings it was made from
+    crop_json TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+  );
+  CREATE INDEX raw_edit_files_capture ON raw_edit_files(capture_id);
   `
 ];
 

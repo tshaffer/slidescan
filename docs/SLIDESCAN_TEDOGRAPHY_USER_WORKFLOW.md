@@ -28,7 +28,7 @@
 - what the Edit Queue round trip gives a slide;
 - `display-register` now refuses a hand edit that doesn't look made from the slide's render (added after the pilot).
 
-> **Status:** Phase 4 is implemented, and the isolated pilot passed on December 8, 2026. Production setup (§2) still waits for your review of the pilot report and your OK. Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan explicitly excludes implementing XMP sidecars, historical dating, and new Tedography features.
+> **Status:** Phase 4 is implemented, and the isolated pilot passed on December 8, 2026. Production setup (§2) still waits for your review of the pilot report and your OK. Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan excludes historical dating and new Tedography features. Camera Raw sidecars for RAW hand editing were added afterward (`raw-edit`, Workflow A).
 
 ## 1. The big picture
 
@@ -183,19 +183,30 @@ There are **two fundamentally different outcomes**, regardless of whether you wo
 
 Choose this for serious tonal recovery (especially clipped JPEG highlights), local Lightroom/Camera Raw masks, or substantial retouching when you want the improved result to become **the existing slide's normal image**.
 
-1. **Identify the slide, and copy its ARW yourself.** Find the slide in Tedography or SlideScan (e.g. `TBatch-2/DSC04579`). Neither tool makes the working copy; you make it in Finder.
-   - In `Slides/Hand Edits`, make the folders `<batch>/work/` if they aren't there yet, e.g. `Slides/Hand Edits/TBatch-2/work/`.
-   - Copy the slide's ARW into it, from `Slides/Scans/<batch>/` or, once it's staged, `Slides/Library/<batch>/`. Copying reads the source and changes nothing.
-   - **Edit only that copy.** Never open the ARW in `Slides/Scans` (the master) or `Slides/Library` (Tedography's storage) in Camera Raw or Lightroom. Camera Raw saves its settings as an `.xmp` file beside the ARW it opens, and Lightroom can too, which would leave stray files there.
-   - In Lightroom, bring the copy in with **Add**, not Copy or Move, so it stays in `work/`.
+1. **Get a ready-to-edit RAW/XMP pair.** Find the slide in Tedography or SlideScan (e.g. `TBatch-2/DSC04579`), then run, in the SlideScan folder:
+
+   ```bash
+   pnpm inventory raw-edit TBatch-2/DSC04579
+   ```
+
+   - It copies the slide's ARW from `Slides/Scans` into `Slides/Hand Edits/<batch>/work/` (verified; never overwriting), and writes a Camera Raw sidecar beside it, e.g. `DSC04579.ARW` and `DSC04579.xmp`.
+   - The sidecar opens the ARW **as SlideScan rendered it: turned, mirrored, straightened and cropped**. It carries no tone settings, so you start from Adobe's defaults.
+   - It prints both paths, and the size Camera Raw should show next to SlideScan's JPEG size. They match for nearly every slide.
+   - Several slides at once: `pnpm inventory raw-edit TBatch-2/DSC04579 TBatch-2/DSC04580`. Somewhere else: `--dest <folder>`. To see what it would do: `--dry-run`.
+   - **An existing sidecar is never replaced**, unless it's SlideScan's own and nobody has edited it (then it's brought up to date if the slide's framing changed in Phase 3). Anything else may hold your edits, and is left alone with a note. To start a slide over from SlideScan's framing, move its `.xmp` aside and run `raw-edit` again.
+   - **Cut-off slides** (31 of them: part of the slide wasn't captured, and SlideScan shows that part black): Camera Raw can't crop outside the picture, so it crops a little tighter. `raw-edit` says so and gives the size.
+   - It refuses to put working copies in or around `Slides/Scans`, `Slides/Library`, `Processed` or `Cleaned`.
+   - **Edit only the working copy.** Never open the ARW in `Slides/Scans` (the master) or `Slides/Library` (Tedography's storage) in Camera Raw or Lightroom: Camera Raw saves its settings as an `.xmp` beside the ARW it opens, and Lightroom can too.
    - **Don't use an Edit Queue export for this.** That starts Workflow C: Tedography then waits for an `_edited` file to come back as a separate photo, while this workflow replaces the display with `display-register` instead.
-   - Keeping the copy in `work/` keeps the ARW and its `.xmp` with the finished JPEG, where step 4 wants them and where backerUpper backs them up (Slide Hand Edits).
-2. **Open the RAW in Lightroom Classic or Adobe Camera Raw.** Apply highlight/shadow recovery, white balance, exposure, local masks, etc.
-3. **Recreate orientation/crop as necessary.** By default, opening an ARW in Camera Raw does **not** carry over SlideScan's orientation, mirroring, deskew, crop, or auto-cleanup. Claude prepared an **experimental XMP sidecar test**, but the Phase 4 plan does not implement production sidecar generation. Until proven, use SlideScan's processed JPEG as a visual reference.
+2. **Open the working ARW in Camera Raw or Lightroom Classic.**
+   - **Camera Raw:** open the ARW from Bridge, or drag it onto Photoshop. Camera Raw reads the `.xmp` beside it and opens it already upright and cropped. Your adjustments are saved back into that `.xmp`.
+   - **Lightroom Classic:** Import the ARW from `work/` with **Add** (not Copy or Move, so it stays there). Lightroom reads the sidecar on import (it uses the same Camera Raw settings; validated in Camera Raw 19.0, not yet tried in Lightroom). If the photo was already in the catalog before the sidecar was written, use **Metadata → Read Metadata from File** instead. Your edits live in the catalog; **Metadata → Save Metadata to File** (⌘S) also writes them into the `.xmp`.
+   - Then apply highlight and shadow recovery, white balance, exposure, local masks, etc. The crop is an ordinary Camera Raw crop: adjust it if you like.
+3. **SlideScan's automatic cleanup isn't carried over** (only the framing is). Use SlideScan's processed JPEG as a visual reference for dust and scratches.
 4. For complex scratches or pitting, continue in Photoshop. Save a **layered PSD** if you want a revisable working file.
    - **Keep the RAW edit too.** Your RAW adjustments exist only as Lightroom catalog edits or as the `.xmp` sidecar beside your working copy of the ARW. Without them, the restoration can't be revised later.
    - **Lightroom:** keep the catalog, and its backups.
-   - **Camera Raw:** keep the working ARW copy together with its `.xmp` in `Slides/Hand Edits/<batch>/work/`, where step 1 put it.
+   - **Camera Raw:** keep the working ARW copy together with its `.xmp` in `Slides/Hand Edits/<batch>/work/`, where `raw-edit` put them. To revise later, open the same ARW again: Camera Raw picks up where you left off.
    - The Photoshop and Lightroom work should be preserved independently of Tedography.
 5. **Export a full-resolution, upright JPEG** into `/Volumes/ShMedia/Tedography/Slides/Hand Edits/`, in a subfolder named for the batch, e.g. `Slides/Hand Edits/TBatch-2/DSC04579.jpg`.
    - The name is for your convenience; registration names the slide separately.
@@ -271,7 +282,7 @@ For archival safety, **you will not update the original ARW's pixels or replace 
 - Lightroom and Camera Raw normally make **non-destructive adjustments** stored in a Lightroom catalog and/or `.xmp` sidecar. Such changes to a working copy do **not** automatically change the JPEG Tedography displays.
 - To update Tedography's normal appearance, export a **new JPEG** and follow **Workflow A** (registered display replacement).
 - To create a separately represented edited version, follow **Workflow C** (Edit Queue).
-- Raw developer sidecars/crops may help you reproduce SlideScan's orientation in Adobe tools, but the test is **not yet completed**, and this is **not** part of Phase 4 production behavior.
+- `raw-edit` makes a working ARW copy with a sidecar that carries SlideScan's orientation, mirroring, straightening and crop into Camera Raw or Lightroom (Workflow A, step 1). It never writes a sidecar beside the master or Tedography's ARW.
 
 ## 8. Automatic cleanup results
 
@@ -368,7 +379,7 @@ Accepted automatic cleanup takes precedence over SlideScan's normal render, just
 | Report what's imported, staged, trashed or not yet staged | **Yes** | `import-status` (read-only on both sides) |
 | External editing of RAW from Adobe | **Yes, using existing Adobe tools** | Does **not** change archived ARW or automatically update display |
 | Separate edited version through Edit Queue | **Yes, existing Tedography workflow** | Verified on a slide in the pilot; the date stays unknown |
-| Automatically carry SlideScan orientation/crop into Camera Raw | **No / under test** | XMP experiment is separate and not implemented |
+| Carry SlideScan's orientation, mirroring, straightening and crop into Camera Raw / Lightroom | **Yes** | `raw-edit`: working ARW + sidecar in `Hand Edits/<batch>/work/`; validated in Camera Raw 19.0 for 180°, 90° and mirrored slides. Cut-off slides crop slightly tighter |
 | Automatically recover JPEG-clipped highlight detail | **No** | Requires RAW development and potentially local edits |
 | Automated historical date assignment | **No** | Set dates later in Tedography |
 | Automatic per-slide keywords from manifest | **No** | Use albums |
