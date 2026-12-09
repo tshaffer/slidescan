@@ -222,6 +222,10 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
           staging: staging ? { rootId: staging.options.rootId, rootPath: staging.options.rootPath, states: staging.states() } : null
         });
       }
+      if (url.pathname === '/api/stage/manifests') {
+        const s = needStaging();
+        return send(res, 200, { dir: s.manifestDir, manifests: s.manifests() });
+      }
       if (url.pathname === '/api/stage/job') {
         const s = needStaging();
         const job = s.current();

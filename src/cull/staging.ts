@@ -60,6 +60,19 @@ export interface StageJob {
   error: string | null;
 }
 
+/** A manifest written by staging, for the Manifests window. */
+export interface ManifestFile {
+  path: string;
+  name: string;
+  group: ImportGroup;
+  /** When it was written (ISO). */
+  writtenAt: string;
+  /** Slides in it; null if the file can't be read. */
+  slides: number | null;
+  /** Batches its slides come from, in order. */
+  batches: string[];
+}
+
 export class StagingError extends Error {}
 
 export class StagingService {
@@ -71,6 +84,39 @@ export class StagingService {
   ) {}
 
   /** Every slide recorded as copied into the root: still there, or gone. */
+  /** The newest manifests in <reports>/import/<root-id>/, newest first; staged by this screen or on the command line. */
+  get manifestDir(): string {
+    return path.join(this.options.reportsDir, 'import', this.options.rootId);
+  }
+
+  manifests(limit = 50): ManifestFile[] {
+    const dir = this.manifestDir;
+    if (!fs.existsSync(dir)) return [];
+    const pattern = new RegExp(`^(${IMPORT_GROUPS.join('|')})-.+\\.json$`);
+    const files = fs
+      .readdirSync(dir)
+      .filter((n) => pattern.test(n))
+      .map((name) => ({ name, full: path.join(dir, name), mtime: fs.statSync(path.join(dir, name)).mtimeMs }))
+      .sort((a, b) => b.mtime - a.mtime || b.name.localeCompare(a.name))
+      .slice(0, limit);
+    return files.map((f) => {
+      let slides: number | null = null;
+      let batches: string[] = [];
+      let writtenAt = new Date(f.mtime).toISOString();
+      try {
+        const m = JSON.parse(fs.readFileSync(f.full, 'utf-8')) as { generatedAt?: string; entries?: Array<{ originalRelativePath?: string }> };
+        if (Array.isArray(m.entries)) {
+          slides = m.entries.length;
+          batches = [...new Set(m.entries.map((e) => (e.originalRelativePath ?? '').split('/')[0] ?? '').filter(Boolean))].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+        }
+        if (typeof m.generatedAt === 'string') writtenAt = m.generatedAt;
+      } catch {
+        // Unreadable: listed, with no count.
+      }
+      return { path: f.full, name: f.name, group: pattern.exec(f.name)![1] as ImportGroup, writtenAt, slides, batches };
+    });
+  }
+
   states(): Record<string, StagedState> {
     const out: Record<string, StagedState> = {};
     const rows = allRows<{ capture_id: string; relative_path: string }>(this.db, 'SELECT capture_id, relative_path FROM import_copies WHERE root_id = ?', this.options.rootId);

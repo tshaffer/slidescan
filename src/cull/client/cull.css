@@ -70,3 +70,8 @@ header button:hover, #dialog button:hover { background: #4a4b52; }
 #dialog button.primary { background: #1565c0; border-color: #1e88e5; }
 #dialog button.copy { padding: 0 6px; font-size: 12px; }
 .progress.wide { display: inline-block; width: 260px; vertical-align: middle; }
+#dialog table.manifests { border-collapse: collapse; width: 100%; font-size: 13px; }
+#dialog table.manifests th { text-align: left; color: #999; font-weight: 400; border-bottom: 1px solid #3a3b40; padding: 4px 8px 4px 0; }
+#dialog table.manifests td { padding: 4px 8px 4px 0; border-bottom: 1px solid #333; }
+#dialog table.manifests td:last-child { text-align: right; }
+#dialog input.path-select { width: 100%; background: #1e1f22; color: #eee; border: 1px solid #1e88e5; border-radius: 3px; padding: 2px 4px; font: 12px ui-monospace, monospace; }

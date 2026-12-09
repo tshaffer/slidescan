@@ -569,6 +569,18 @@ describe('Phase 4: registered displays and stage-import', () => {
     await third.finished;
     assert.equal(staging.current()!.runs[0]!.counts.restored, 1);
     assert.equal(staging.states()[id('T001/DSC00001')], 'staged');
+
+    // The Manifests window: every manifest written, newest first, with its slides and batches.
+    const listed = staging.manifests();
+    assert.equal(listed.length, 6);
+    assert.ok(listed.every((m) => fs.existsSync(m.path) && m.path.startsWith(staging.manifestDir)));
+    assert.deepEqual([listed[0]!.group, listed[0]!.slides, listed[0]!.batches], ['keep', 1, ['T001']]);
+    const both = listed.find((m) => m.group === 'both')!;
+    assert.equal(both.slides, 1);
+    assert.ok(!listed.some((m) => m.name.startsWith('stage-import')));
+    fs.writeFileSync(path.join(staging.manifestDir, 'keep-zz-broken.json'), '{');
+    assert.equal(staging.manifests().find((m) => m.name === 'keep-zz-broken.json')!.slides, null);
+    assert.equal(staging.manifests(2).length, 2);
   });
 
   test('21. the cull server stages over HTTP when set up for it, and refuses when not', async () => {
@@ -607,6 +619,9 @@ describe('Phase 4: registered displays and stage-import', () => {
       const st = (await (await fetch(`${o}/api/cull/state`)).json()) as { staging: { rootId: string; states: Record<string, string> } };
       assert.equal(st.staging.rootId, 'pilot');
       assert.equal(st.staging.states[id('T001/DSC00001')], 'staged');
+      const ml = (await (await fetch(`${o}/api/stage/manifests`)).json()) as { dir: string; manifests: Array<{ slides: number }> };
+      assert.ok(ml.dir.endsWith(path.join('import', 'pilot')));
+      assert.ok(ml.manifests.length >= 1);
       // Another site can't start staging.
       const cross = await fetch(`${o}/api/stage/start`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ captureIds: [id('T001/DSC00002')] }) });
       assert.equal(cross.status, 403);

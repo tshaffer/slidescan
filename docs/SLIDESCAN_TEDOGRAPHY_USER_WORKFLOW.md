@@ -105,6 +105,8 @@ Instead of having Claude run `stage-import`, you can pick the slides yourself.
 4. Click **Stage**. It runs the same `stage-import`, once per group, into `Slides/Library`, with the same checks: ARWs verified, nothing overwritten, unapproved or out-of-date slides reported and left out. You can keep culling while it copies.
 5. When it's done, the window lists each group's manifest, with a **Copy path** button, and any problems. Import each manifest in Tedography as below.
 
+To find a manifest later, click **Manifests** in the toolbar. It lists the newest 50, newest first, with when each was written, its group, how many slides it holds and which batches they come from. Each has a **Copy path** button. That includes manifests from `stage-import` run on the command line. The files themselves are in `~/src/slidescanReports/import/slides/`, named after the group plus the date and time, such as `keep-2026-12-09T14-30-05.json`. Importing a manifest twice does no harm: slides already imported show as AlreadyImported.
+
 **In the grid:**
 - staged slides carry an **S** badge;
 - a slide staged before but now gone from the Library shows **S?**;

@@ -97,7 +97,15 @@ let pan = { x: 0, y: 0 };
 let staging: { rootId: string; rootPath: string } | null = null;
 let stageStates: Record<string, StagedState> = {};
 /** The Stage dialog, while it's open. */
-let dialog: { kind: 'preview'; ids: string[]; preview: StagePreview } | { kind: 'job'; job: StageJob } | null = null;
+let dialog: { kind: 'preview'; ids: string[]; preview: StagePreview } | { kind: 'job'; job: StageJob } | { kind: 'manifests'; dir: string; manifests: ManifestFile[] } | null = null;
+interface ManifestFile {
+  path: string;
+  name: string;
+  group: ImportGroup;
+  writtenAt: string;
+  slides: number | null;
+  batches: string[];
+}
 
 const app = document.getElementById('app')!;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -225,7 +233,7 @@ function header(): string {
     <span class="spacer"></span>
     <label>Show <select id="f-show">${(Object.keys(SHOW_LABEL) as Show[]).map((s) => `<option value="${s}" ${s === show ? 'selected' : ''}>${SHOW_LABEL[s]}</option>`).join('')}</select></label>
     <label>Batch <select id="f-batch"><option value="all">All batches</option>${batches.map((b) => `<option ${b === batch ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
-    ${staging ? `<button id="stage" title="Copy the ARWs of the ${view === 'grid' ? 'selected slides' : 'slide shown'} into ${esc(staging.rootPath)} and write import manifests">Stage ${fmt(stageTargets().length)} for import…</button>` : ''}
+    ${staging ? `<button id="stage" title="Copy the ARWs of the ${view === 'grid' ? 'selected slides' : 'slide shown'} into ${esc(staging.rootPath)} and write import manifests">Stage ${fmt(stageTargets().length)} for import…</button><button id="manifests" title="The import manifests staging has written, newest first">Manifests</button>` : ''}
     <span class="tabs"><a href="#" data-view="grid" class="${view === 'grid' ? 'on' : ''}">Grid <i>G</i></a><a href="#" data-view="loupe" class="${view === 'loupe' ? 'on' : ''}">Loupe <i>Space</i></a><a href="#" data-full="1">Full screen <i>F</i></a></span>
   </header>`;
 }
@@ -295,6 +303,10 @@ function wireHeader(): void {
     (e.currentTarget as HTMLElement).blur();
     void openStage();
   });
+  document.getElementById('manifests')?.addEventListener('click', (e) => {
+    (e.currentTarget as HTMLElement).blur();
+    void openManifests();
+  });
 }
 
 // ---- Staging ----
@@ -312,6 +324,22 @@ async function openStage(): Promise<void> {
   drawDialog();
 }
 
+async function openManifests(): Promise<void> {
+  try {
+    const r = await api<{ dir: string; manifests: ManifestFile[] }>('/api/stage/manifests');
+    dialog = { kind: 'manifests', dir: r.dir, manifests: r.manifests };
+  } catch (e) {
+    message = (e as Error).message;
+    updateFooter();
+    return;
+  }
+  drawDialog();
+}
+
+const when = (iso: string) => new Date(iso).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
+
+const batchList = (b: string[]) => (b.length > 4 ? `${b.slice(0, 3).join(', ')} and ${b.length - 3} more` : b.join(', '));
+
 function closeDialog(): void {
   if (dialog?.kind === 'job' && dialog.job.running) return;
   dialog = null;
@@ -324,7 +352,22 @@ function drawDialog(): void {
   const box = document.createElement('div');
   box.id = 'dialog';
   let html = '';
-  if (dialog.kind === 'preview') {
+  if (dialog.kind === 'manifests') {
+    const m = dialog.manifests;
+    html = `<h2>Import manifests</h2>
+      <p class="dim">The newest 50, from <code>${esc(dialog.dir)}</code>. Paste a path into Tedography: Import → Import from SlideScan Manifest…. Importing one twice is harmless: slides already imported show as AlreadyImported.</p>
+      ${
+        m.length
+          ? `<table class="manifests"><tr><th>Written</th><th>Group</th><th>Slides</th><th>Batches</th><th></th></tr>${m
+              .map(
+                (x, i) => `<tr${i === 0 ? ' class="newest"' : ''}><td>${esc(when(x.writtenAt))}</td><td>${esc(x.group)}</td><td>${x.slides === null ? '?' : fmt(x.slides)}</td><td>${esc(batchList(x.batches))}</td>
+                  <td><button class="copy" data-path="${esc(x.path)}" title="${esc(x.path)}">Copy path</button></td></tr>`
+              )
+              .join('')}</table>`
+          : '<p>No manifests yet: stage some slides first.</p>'
+      }
+      <div class="buttons"><button id="d-cancel" class="primary">Close</button></div>`;
+  } else if (dialog.kind === 'preview') {
     const p = dialog.preview;
     const parts = GROUPS.filter((g) => p.groups[g]).map((g) => `${g} ${fmt(p.groups[g])}`);
     html = `<h2>Stage for import</h2>
@@ -363,9 +406,22 @@ function drawDialog(): void {
   document.getElementById('d-go')?.addEventListener('click', () => void startStage());
   for (const b of box.querySelectorAll<HTMLButtonElement>('button.copy'))
     b.addEventListener('click', () => {
-      void navigator.clipboard.writeText(b.dataset.path ?? '').then(() => {
-        b.textContent = 'Copied';
-      });
+      const text = b.dataset.path ?? '';
+      navigator.clipboard.writeText(text).then(
+        () => {
+          b.textContent = 'Copied';
+        },
+        // Clipboard refused: show the path, selected, ready for ⌘C.
+        () => {
+          const input = document.createElement('input');
+          input.className = 'path-select';
+          input.readOnly = true;
+          input.value = text;
+          b.replaceWith(input);
+          input.focus();
+          input.select();
+        }
+      );
     });
 }
 
