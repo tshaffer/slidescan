@@ -890,7 +890,22 @@ async function cullCommand(db: Db, config: ReturnType<typeof loadConfig>, port: 
     process.stderr.write(`Processed folder not found: ${config.processedDir}\n(Is the drive connected?)\n`);
     return 1;
   }
-  const server = await startCullServer({ db, cacheDir: path.join(config.reportsDir, 'cache'), sourceRoot: config.sourceRoot, processedDir: config.processedDir, port });
+  const server = await startCullServer({
+    db,
+    cacheDir: path.join(config.reportsDir, 'cache'),
+    sourceRoot: config.sourceRoot,
+    processedDir: config.processedDir,
+    port,
+    staging: {
+      sourceRoot: config.sourceRoot,
+      processedDir: config.processedDir,
+      cleanedDir: config.cleanedDir,
+      handEditsDir: config.handEditsDir,
+      reportsDir: config.reportsDir,
+      rootId: config.importRootId,
+      rootPath: config.importRoot
+    }
+  });
   process.stdout.write(`Culling screen: ${server.url}\nOpen it in Chrome. Every key press is saved immediately. Press Ctrl-C here to stop.\n`);
   await new Promise<void>((resolve) => {
     process.once('SIGINT', () => resolve());

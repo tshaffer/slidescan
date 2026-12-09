@@ -10,6 +10,8 @@ import { runFeatures } from '../src/features/run.js';
 import { runRender } from '../src/process/renderRun.js';
 import { applyCull, cullItems } from '../src/cull/cull.js';
 import { runCleanup } from '../src/cleanup/cleanupRun.js';
+import { StagingError, StagingService } from '../src/cull/staging.js';
+import { startCullServer } from '../src/cull/server.js';
 import { databaseOfUri, importStatus, readEnvValue, statusSummary, StatusError, writeStatusReport, type TedographyAsset } from '../src/import/status.js';
 import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregisterDisplay } from '../src/import/displays.js';
 import { groupOf, stageImport, StageError, type ImportGroup, type StageOptions } from '../src/import/stage.js';
@@ -524,5 +526,92 @@ describe('Phase 4: registered displays and stage-import', () => {
     assert.equal(databaseOfUri('mongodb://localhost:27017'), null);
     assert.throws(() => readEnvValue(env, 'MISSING'), StatusError);
     assert.throws(() => readEnvValue(path.join(base, 'nope.env'), 'MONGODB_URI'), /isn't readable/);
+  });
+
+  // ------------------------------------------------------------ staging from the cull screen
+
+  test('20. cull-screen staging: one stage-import per group, skips slides in no group, restores only when asked', async () => {
+    const staging = new StagingService(sandbox.db, { sourceRoot: sandbox.root, ...dirs, rootId: 'pilot', rootPath: path.join(base, 'lib1') });
+    const pick = ['T001/DSC00001', 'T001/DSC00002', 'T001/DSC00003', 'T001/DSC00004', 'T002/DSC00006', 'T002/DSC00007'].map(id);
+    const p = staging.preview(pick);
+    assert.deepEqual(p.groups, { keep: 2, tone: 1, restoration: 1, both: 1 });
+    assert.equal(p.total, 5);
+    assert.deepEqual(p.skipped.map((x) => [x.name, x.reason]), [['T002/DSC00007', 'discarded']]);
+    assert.throws(() => staging.start([id('T002/DSC00007')]), StagingError);
+
+    const { finished } = staging.start(pick);
+    assert.throws(() => staging.start(pick), /already running/);
+    await finished;
+    const job = staging.current()!;
+    assert.equal(job.running, false);
+    assert.equal(job.error, null);
+    assert.equal(job.done, 5);
+    assert.deepEqual(job.runs.map((r) => [r.group, r.slides, r.counts.copied]), [['keep', 2, 2], ['tone', 1, 1], ['restoration', 1, 1], ['both', 1, 1]]);
+    for (const r of job.runs) assert.ok(r.manifest && fs.existsSync(r.manifest));
+    const keepManifest = JSON.parse(fs.readFileSync(job.runs[0]!.manifest!, 'utf-8')) as { entries: Array<{ externalId: string }> };
+    assert.deepEqual(keepManifest.entries.map((e) => e.externalId).sort(), [id('T001/DSC00001'), id('T001/DSC00002')].sort());
+    const states = staging.states();
+    assert.equal(Object.keys(states).length, 5);
+    assert.ok(Object.values(states).every((v) => v === 'staged'));
+
+    // Trashed in Tedography: shown as gone; left out unless restore is asked for.
+    const rel = oneRow<{ relative_path: string }>(sandbox.db, 'SELECT relative_path FROM import_copies WHERE capture_id = ?', id('T001/DSC00001'))!.relative_path;
+    fs.rmSync(path.join(base, 'lib1', rel));
+    assert.equal(staging.states()[id('T001/DSC00001')], 'gone');
+    const p2 = staging.preview([id('T001/DSC00001'), id('T001/DSC00002')]);
+    assert.deepEqual(p2.gone.map((g) => g.name), ['T001/DSC00001']);
+    assert.equal(p2.alreadyStaged, 1);
+    const second = staging.start([id('T001/DSC00001'), id('T001/DSC00002')]);
+    await second.finished;
+    assert.deepEqual([staging.current()!.runs[0]!.counts.missing, staging.current()!.runs[0]!.counts.reused], [1, 1]);
+    assert.equal(staging.states()[id('T001/DSC00001')], 'gone');
+    const third = staging.start([id('T001/DSC00001')], { restore: true });
+    await third.finished;
+    assert.equal(staging.current()!.runs[0]!.counts.restored, 1);
+    assert.equal(staging.states()[id('T001/DSC00001')], 'staged');
+  });
+
+  test('21. the cull server stages over HTTP when set up for it, and refuses when not', async () => {
+    const common = { db: sandbox.db, cacheDir: path.join(base, 'cache'), sourceRoot: sandbox.root, processedDir: dirs.processedDir, clientJs: '', prewarm: false };
+    const plain = await startCullServer(common);
+    const origin = plain.url.replace('/cull', '');
+    const post = (o: string, url: string, body: unknown) => fetch(`${o}${url}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+    try {
+      const st = (await (await fetch(`${origin}/api/cull/state`)).json()) as { staging: unknown };
+      assert.equal(st.staging, null);
+      assert.equal((await post(origin, '/api/stage/preview', { captureIds: [id('T001/DSC00001')] })).status, 400);
+    } finally {
+      await plain.close();
+    }
+    const server = await startCullServer({ ...common, staging: { sourceRoot: sandbox.root, ...dirs, rootId: 'pilot', rootPath: path.join(base, 'lib1') } });
+    const o = server.url.replace('/cull', '');
+    try {
+      const preview = (await (await post(o, '/api/stage/preview', { captureIds: [id('T001/DSC00001'), id('T002/DSC00007')] })).json()) as { total: number; skipped: unknown[] };
+      assert.equal(preview.total, 1);
+      assert.equal(preview.skipped.length, 1);
+      const started = await post(o, '/api/stage/start', { captureIds: [id('T001/DSC00001')] });
+      assert.equal(started.status, 200);
+      type JobReply = { running: boolean; runs: Array<{ manifest: string | null }> };
+      let job: JobReply | null = null;
+      let states: Record<string, string> | null = null;
+      for (let i = 0; i < 100; i++) {
+        const r = (await (await fetch(`${o}/api/stage/job`)).json()) as { job: JobReply | null; states: Record<string, string> | null };
+        job = r.job;
+        states = r.states;
+        if (job && !job.running) break;
+        await new Promise((res) => setTimeout(res, 50));
+      }
+      assert.equal(job!.running, false);
+      assert.ok(job!.runs[0]!.manifest);
+      assert.deepEqual(states, { [id('T001/DSC00001')]: 'staged' });
+      const st = (await (await fetch(`${o}/api/cull/state`)).json()) as { staging: { rootId: string; states: Record<string, string> } };
+      assert.equal(st.staging.rootId, 'pilot');
+      assert.equal(st.staging.states[id('T001/DSC00001')], 'staged');
+      // Another site can't start staging.
+      const cross = await fetch(`${o}/api/stage/start`, { method: 'POST', headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example' }, body: JSON.stringify({ captureIds: [id('T001/DSC00002')] }) });
+      assert.equal(cross.status, 403);
+    } finally {
+      await server.close();
+    }
   });
 });

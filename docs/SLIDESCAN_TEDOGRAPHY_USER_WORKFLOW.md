@@ -91,6 +91,27 @@ This step uses no Tedography screens: a configuration line, a restart, your back
 
 You will **not** use Tedography's ordinary file-import button to import these ARWs. That would not automatically attach their SlideScan-processed display JPEGs.
 
+### Or stage slides yourself from the cull screen
+
+Instead of having Claude run `stage-import`, you can pick the slides yourself.
+
+1. Start the cull screen with `pnpm inventory cull` in the SlideScan folder, and open `http://127.0.0.1:4510/cull` in Chrome.
+2. Choose a **Batch** and a **Show** filter, then select slides in the grid: click, ⇧-click for a range, ⌘-click to add or remove one, ⌘A for everything shown. In the loupe, the button stages the slide on screen.
+3. Click **Stage N for import…**. A confirmation lists:
+   - how many slides go into each group (keep, tone, restoration, both);
+   - how many are already staged (reused, not copied again);
+   - which are skipped because they're in no import group (discarded or not reviewed);
+   - slides staged before but since trashed in Tedography. They're left out unless you tick **Copy them again (restore)**.
+4. Click **Stage**. It runs the same `stage-import`, once per group, into `Slides/Library`, with the same checks: ARWs verified, nothing overwritten, unapproved or out-of-date slides reported and left out. You can keep culling while it copies.
+5. When it's done, the window lists each group's manifest, with a **Copy path** button, and any problems. Import each manifest in Tedography as below.
+
+**In the grid:**
+- staged slides carry an **S** badge;
+- a slide staged before but now gone from the Library shows **S?**;
+- two Show filters, **Staged for import** and **Not staged (keep or pending)**, list each set.
+
+The root comes from `importRootId` and `importRoot` in `slidescan.config.json` (`slides`, `Slides/Library`).
+
 ### Your actions in Tedography
 
 1. Open Tedography and its normal **Import** dialog.
@@ -337,6 +358,7 @@ Accepted automatic cleanup takes precedence over SlideScan's normal render, just
 | Save hand-edit association and working-file paths (PSD, working ARW + XMP) | **Yes** | `display-register --work` |
 | List hand edits by status, to clean up rejected ones | **Yes** | `display-list` (read-only); you delete in Finder |
 | Stage one batch at a time | **Yes** | `stage-import --batch` |
+| Pick slides to stage on screen | **Yes** | Cull screen: select, then **Stage N for import…** |
 | Report what's imported, staged, trashed or not yet staged | **Yes** | `import-status` (read-only on both sides) |
 | External editing of RAW from Adobe | **Yes, using existing Adobe tools** | Does **not** change archived ARW or automatically update display |
 | Separate edited version through Edit Queue | **Yes, existing Tedography workflow** | Verified on a slide in the pilot; the date stays unknown |

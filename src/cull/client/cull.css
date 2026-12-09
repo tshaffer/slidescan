@@ -50,3 +50,23 @@ footer .status { margin-bottom: 2px; }
 footer .keys { color: #999; font-size: 12px; line-height: 1.5; }
 footer .msg { color: #ffcc80; }
 .empty { padding: 40px; color: #999; }
+
+/* Staging */
+.badge.staged { background: #00838f; }
+.badge.staged.gone { background: #6d4c41; }
+.tile .badge.staged { top: auto; bottom: 28px; }
+header button, #dialog button { background: #3a3b40; color: #eee; border: 1px solid #555; border-radius: 4px; padding: 3px 10px; font: inherit; cursor: pointer; }
+header button:hover, #dialog button:hover { background: #4a4b52; }
+#dialog { position: fixed; inset: 0; background: #000a; display: flex; align-items: center; justify-content: center; z-index: 50; }
+#dialog .dialog-box { background: #2a2b2f; border: 1px solid #4a4b52; border-radius: 8px; padding: 16px 20px; width: min(760px, 92vw); max-height: 86vh; overflow: auto; box-shadow: 0 8px 30px #000a; }
+#dialog h2 { margin: 0 0 10px; font-size: 17px; }
+#dialog p { margin: 8px 0; line-height: 1.4; }
+#dialog code { background: #1e1f22; padding: 1px 4px; border-radius: 3px; word-break: break-all; }
+#dialog .warn { color: #ffcc80; }
+#dialog .dim { color: #999; font-size: 12px; }
+#dialog .run { border-top: 1px solid #3a3b40; padding: 8px 0; }
+#dialog .run ul { margin: 4px 0; padding-left: 20px; color: #ffcc80; font-size: 12px; }
+#dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; align-items: center; }
+#dialog button.primary { background: #1565c0; border-color: #1e88e5; }
+#dialog button.copy { padding: 0 6px; font-size: 12px; }
+.progress.wide { display: inline-block; width: 260px; vertical-align: middle; }

@@ -28,6 +28,7 @@ import {
   type CullResult,
   type OrientOp
 } from './cull.js';
+import { StagingError, StagingService, type StagingOptions } from './staging.js';
 
 /**
  * The culling screen's server, bound to 127.0.0.1. Shows the processed JPEGs (what would be
@@ -52,6 +53,8 @@ export interface CullServerOptions {
   clientJs?: string;
   /** Make every grid thumbnail in the background after starting (default true). */
   prewarm?: boolean;
+  /** Where the Stage button copies to; without it, staging is off. */
+  staging?: StagingOptions;
 }
 
 export interface CullServer {
@@ -113,6 +116,16 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
   const clientJs = options.clientJs ?? (await buildCullClient());
   const clientCss = fs.readFileSync(path.join(here, 'client', 'cull.css'), 'utf8');
   const processing = new ProcessService(db, cacheDir, sourceRoot);
+  const staging = options.staging ? new StagingService(db, options.staging) : null;
+  const needStaging = () => {
+    if (!staging) throw new HttpError(400, 'Staging is not set up for this screen.');
+    return staging;
+  };
+  const captureIdsOf = (body: Record<string, unknown>) => {
+    const ids = body.captureIds;
+    if (!Array.isArray(ids) || !ids.length || ids.length > 5000 || ids.some((v) => typeof v !== 'string')) throw new HttpError(400, 'captureIds: 1–5000 capture ids');
+    return ids as string[];
+  };
   const imgDir = path.join(cacheDir, 'cull');
   let port = options.port ?? 0;
 
@@ -202,7 +215,17 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
         return;
       }
       if (url.pathname === '/api/cull/state') {
-        return send(res, 200, { items: [...byId.values()], place: loadCullPlace(db), ...state() });
+        return send(res, 200, {
+          items: [...byId.values()],
+          place: loadCullPlace(db),
+          ...state(),
+          staging: staging ? { rootId: staging.options.rootId, rootPath: staging.options.rootPath, states: staging.states() } : null
+        });
+      }
+      if (url.pathname === '/api/stage/job') {
+        const s = needStaging();
+        const job = s.current();
+        return send(res, 200, { job, states: job && !job.running ? s.states() : null });
       }
       const img = /^\/cull\/img\/([^/]+)\/(tile|screen|full|original)$/.exec(url.pathname);
       if (img) {
@@ -245,6 +268,12 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
         if (!ORIENT_OPS.includes(op)) throw new HttpError(400, `op must be one of ${ORIENT_OPS.join(', ')}`);
         return send(res, 200, reply(applyOrientation(db, ids as string[], op)));
       }
+      case '/api/stage/preview':
+        return send(res, 200, needStaging().preview(captureIdsOf(body)));
+      case '/api/stage/start': {
+        const { job } = needStaging().start(captureIdsOf(body), { restore: body.restore === true });
+        return send(res, 200, { job });
+      }
       case '/api/cull/undo':
         return send(res, 200, reply(undoCull(db)));
       case '/api/cull/redo':
@@ -262,7 +291,7 @@ export async function startCullServer(options: CullServerOptions): Promise<CullS
   const server = http.createServer((req, res) => {
     handle(req, res).catch((error: unknown) => {
       if (res.headersSent) return res.destroy();
-      if (error instanceof CullError) return send(res, 400, { error: error.message });
+      if (error instanceof CullError || error instanceof StagingError) return send(res, 400, { error: error.message });
       if (error instanceof HttpError) return send(res, error.status, { error: error.message });
       process.stderr.write(`cull server: ${error instanceof Error ? error.stack : String(error)}\n`);
       send(res, 500, { error: error instanceof Error ? error.message : String(error) });

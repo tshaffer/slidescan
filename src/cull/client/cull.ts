@@ -5,7 +5,28 @@ import { mirrorShown, orientationOps, relativeOrientation, turn, type Orientatio
 type Status = 'unreviewed' | 'keep' | 'discard' | 'pending';
 type Op = 'keep' | 'discard' | 'unreviewed' | 'tone' | 'cleanup';
 type View = 'grid' | 'loupe';
-type Show = 'all' | 'notDiscarded' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup' | 'reoriented';
+type Show = 'all' | 'notDiscarded' | 'unreviewed' | 'keep' | 'discard' | 'pending' | 'tone' | 'cleanup' | 'reoriented' | 'staged' | 'unstaged';
+type StagedState = 'staged' | 'gone';
+type ImportGroup = 'keep' | 'tone' | 'restoration' | 'both';
+const GROUPS: ImportGroup[] = ['keep', 'tone', 'restoration', 'both'];
+interface StagePreview {
+  rootId: string;
+  rootPath: string;
+  total: number;
+  groups: Record<ImportGroup, number>;
+  alreadyStaged: number;
+  gone: Array<{ captureId: string; name: string }>;
+  skipped: Array<{ captureId: string; name: string; reason: string }>;
+}
+interface StageJob {
+  running: boolean;
+  group: ImportGroup | null;
+  done: number;
+  total: number;
+  runs: Array<{ group: ImportGroup; slides: number; counts: Record<string, number>; manifest: string | null; report: string; problems: Array<{ name: string; action: string; detail: string | null }> }>;
+  skipped: StagePreview['skipped'];
+  error: string | null;
+}
 type OrientOp = 'cw' | 'ccw' | 'half' | 'mirror';
 
 interface Item {
@@ -45,7 +66,9 @@ const SHOW_LABEL: Record<Show, string> = {
   pending: 'Pending (any)',
   tone: 'Pending: tone',
   cleanup: 'Pending: cleanup',
-  reoriented: 'Orientation changed'
+  reoriented: 'Orientation changed',
+  staged: 'Staged for import',
+  unstaged: 'Not staged (keep or pending)'
 };
 const SIZES = [140, 190, 250, 330, 440];
 const ZOOMS = [0.125, 0.25, 0.5, 1, 2];
@@ -70,6 +93,11 @@ let immersive = false;
 /** Loupe zoom: null = fit; otherwise scale of the full-size image. Pan offset in screen pixels. */
 let zoom: number | null = null;
 let pan = { x: 0, y: 0 };
+/** Staging: null when this screen can't stage. Which slides' ARWs are in the import root. */
+let staging: { rootId: string; rootPath: string } | null = null;
+let stageStates: Record<string, StagedState> = {};
+/** The Stage dialog, while it's open. */
+let dialog: { kind: 'preview'; ids: string[]; preview: StagePreview } | { kind: 'job'; job: StageJob } | null = null;
 
 const app = document.getElementById('app')!;
 const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' })[c]!);
@@ -106,6 +134,10 @@ function matches(it: Item): boolean {
       return reoriented(it);
     case 'notDiscarded':
       return it.status !== 'discard';
+    case 'staged':
+      return stageStates[it.captureId] === 'staged';
+    case 'unstaged':
+      return inGroup(it) && stageStates[it.captureId] !== 'staged';
     default:
       return it.status === show;
   }
@@ -141,8 +173,18 @@ function counts() {
   return c;
 }
 
+/** In an import group: keep, or pending with tone or cleanup. */
+const inGroup = (it: Item) => it.status === 'keep' || (it.status === 'pending' && (it.tone || it.cleanup));
+
+function stagedBadge(it: Item): string {
+  const st = stageStates[it.captureId];
+  if (st === 'staged') return '<span class="badge staged" title="Staged: its ARW is in the import root">S</span>';
+  if (st === 'gone') return '<span class="badge staged gone" title="Staged before, but its ARW is gone from the import root (trashed in Tedography?)">S?</span>';
+  return '';
+}
+
 function badge(it: Item): string {
-  const turned = reoriented(it) ? '<span class="badge orient" title="Orientation changed: render again (process-render)">⟳</span>' : '';
+  const turned = (reoriented(it) ? '<span class="badge orient" title="Orientation changed: render again (process-render)">⟳</span>' : '') + stagedBadge(it);
   if (it.status === 'keep') return `<span class="badge keep">K</span>${turned}`;
   if (it.status === 'discard') return `<span class="badge discard">X</span>${turned}`;
   if (it.status === 'pending') return `<span class="badge pending">${it.tone ? 'T' : ''}${it.cleanup ? 'C' : ''}</span>${turned}`;
@@ -156,7 +198,12 @@ function stateText(it: Item): string {
   return 'Not reviewed';
 }
 
-const orientText = (it: Item) => (reoriented(it) ? ' · orientation changed (not yet rendered)' : '');
+const orientText = (it: Item) =>
+  (reoriented(it) ? ' · orientation changed (not yet rendered)' : '') +
+  (stageStates[it.captureId] === 'staged' ? ' · staged for import' : stageStates[it.captureId] === 'gone' ? ' · staged before, now gone from the import root' : '');
+
+/** What the Stage button would stage: the selection in the grid, the slide shown in the loupe. */
+const stageTargets = (): string[] => (view === 'grid' && selected.size ? list.filter((id) => selected.has(id)) : list.length ? [list[cursor]!] : []);
 
 // ---- Rendering ----
 
@@ -178,6 +225,7 @@ function header(): string {
     <span class="spacer"></span>
     <label>Show <select id="f-show">${(Object.keys(SHOW_LABEL) as Show[]).map((s) => `<option value="${s}" ${s === show ? 'selected' : ''}>${SHOW_LABEL[s]}</option>`).join('')}</select></label>
     <label>Batch <select id="f-batch"><option value="all">All batches</option>${batches.map((b) => `<option ${b === batch ? 'selected' : ''}>${esc(b)}</option>`).join('')}</select></label>
+    ${staging ? `<button id="stage" title="Copy the ARWs of the ${view === 'grid' ? 'selected slides' : 'slide shown'} into ${esc(staging.rootPath)} and write import manifests">Stage ${fmt(stageTargets().length)} for import…</button>` : ''}
     <span class="tabs"><a href="#" data-view="grid" class="${view === 'grid' ? 'on' : ''}">Grid <i>G</i></a><a href="#" data-view="loupe" class="${view === 'loupe' ? 'on' : ''}">Loupe <i>Space</i></a><a href="#" data-full="1">Full screen <i>F</i></a></span>
   </header>`;
 }
@@ -243,6 +291,117 @@ function wireHeader(): void {
     e.preventDefault();
     toggleFullscreen();
   });
+  document.getElementById('stage')?.addEventListener('click', (e) => {
+    (e.currentTarget as HTMLElement).blur();
+    void openStage();
+  });
+}
+
+// ---- Staging ----
+
+async function openStage(): Promise<void> {
+  const ids = stageTargets();
+  if (!ids.length) return;
+  try {
+    dialog = { kind: 'preview', ids, preview: await api<StagePreview>('/api/stage/preview', { captureIds: ids }) };
+  } catch (e) {
+    message = (e as Error).message;
+    updateFooter();
+    return;
+  }
+  drawDialog();
+}
+
+function closeDialog(): void {
+  if (dialog?.kind === 'job' && dialog.job.running) return;
+  dialog = null;
+  drawDialog();
+}
+
+function drawDialog(): void {
+  document.getElementById('dialog')?.remove();
+  if (!dialog) return;
+  const box = document.createElement('div');
+  box.id = 'dialog';
+  let html = '';
+  if (dialog.kind === 'preview') {
+    const p = dialog.preview;
+    const parts = GROUPS.filter((g) => p.groups[g]).map((g) => `${g} ${fmt(p.groups[g])}`);
+    html = `<h2>Stage for import</h2>
+      <p>Copy the ARWs of <b>${fmt(p.total)}</b> slide${p.total === 1 ? '' : 's'} into <code>${esc(p.rootPath)}</code> (Tedography root <code>${esc(p.rootId)}</code>), and write one import manifest per group.</p>
+      ${p.total ? `<p>By group: ${parts.join(' · ')}.</p>` : ''}
+      ${p.alreadyStaged ? `<p>${fmt(p.alreadyStaged)} already staged: reused, not copied again, and included in the manifests.</p>` : ''}
+      ${p.gone.length ? `<p class="warn">${fmt(p.gone.length)} were staged before but are gone from the root now (trashed in Tedography?): ${p.gone.slice(0, 8).map((g) => esc(g.name)).join(', ')}${p.gone.length > 8 ? ', …' : ''}.</p>
+        <label><input type="checkbox" id="restore"> Copy them again (restore). Otherwise they're left out.</label>` : ''}
+      ${p.skipped.length ? `<p class="warn">${fmt(p.skipped.length)} skipped, not in an import group: ${p.skipped.slice(0, 8).map((x) => `${esc(x.name)} (${esc(x.reason)})`).join(', ')}${p.skipped.length > 8 ? ', …' : ''}.</p>` : ''}
+      <p class="dim">Slides not approved in Phase 3, or with an out-of-date render, are reported as errors and left out. Nothing in Slides/Scans is changed; nothing in the root is overwritten.</p>
+      <div class="buttons"><button id="d-cancel">Cancel</button>${p.total ? `<button id="d-go" class="primary">Stage ${fmt(p.total)}</button>` : ''}</div>`;
+  } else {
+    const j = dialog.job;
+    const pct = j.total ? Math.round((j.done / j.total) * 100) : 0;
+    html = `<h2>${j.running ? 'Staging…' : j.error ? 'Staging stopped' : 'Staged'}</h2>
+      <p><span class="progress wide"><span class="bar" style="width:${pct}%"></span></span> ${fmt(j.done)} of ${fmt(j.total)}${j.group ? ` · ${j.group}` : ''}</p>
+      ${j.error ? `<p class="warn">${esc(j.error)}</p>` : ''}
+      ${j.runs
+        .map((r) => {
+          const c = r.counts;
+          const made = [`copied ${c.copied ?? 0}`, `reused ${c.reused ?? 0}`, c.adopted ? `adopted ${c.adopted}` : '', c.restored ? `restored ${c.restored}` : '', c.missing ? `missing ${c.missing}` : '', c.error ? `errors ${c.error}` : '']
+            .filter(Boolean)
+            .join(', ');
+          return `<div class="run"><b>${r.group}</b>: ${fmt(r.slides)} slide${r.slides === 1 ? '' : 's'} — ${made}
+            ${r.manifest ? `<div>Manifest: <code class="path">${esc(r.manifest)}</code> <button class="copy" data-path="${esc(r.manifest)}">Copy path</button></div>` : '<div class="warn">No manifest: nothing to import.</div>'}
+            ${r.problems.length ? `<ul>${r.problems.slice(0, 20).map((x) => `<li>${esc(x.action)} ${esc(x.name)}: ${esc(x.detail ?? '')}</li>`).join('')}${r.problems.length > 20 ? `<li>… ${r.problems.length - 20} more in the report</li>` : ''}</ul>` : ''}
+            <div class="dim">Report: <code>${esc(r.report)}</code></div></div>`;
+        })
+        .join('')}
+      ${!j.running && j.runs.some((r) => r.manifest) ? '<p>Next, in Tedography: Import → Import from SlideScan Manifest…, paste a manifest path, choose its album, Check, then Import.</p>' : ''}
+      <div class="buttons">${j.running ? '<span class="dim">You can keep culling; this window closes when staging is done.</span>' : '<button id="d-cancel" class="primary">Close</button>'}</div>`;
+  }
+  box.innerHTML = `<div class="dialog-box">${html}</div>`;
+  document.body.appendChild(box);
+  document.getElementById('d-cancel')?.addEventListener('click', closeDialog);
+  document.getElementById('d-go')?.addEventListener('click', () => void startStage());
+  for (const b of box.querySelectorAll<HTMLButtonElement>('button.copy'))
+    b.addEventListener('click', () => {
+      void navigator.clipboard.writeText(b.dataset.path ?? '').then(() => {
+        b.textContent = 'Copied';
+      });
+    });
+}
+
+async function startStage(): Promise<void> {
+  if (dialog?.kind !== 'preview') return;
+  const restore = (document.getElementById('restore') as HTMLInputElement | null)?.checked === true;
+  try {
+    const r = await api<{ job: StageJob }>('/api/stage/start', { captureIds: dialog.ids, restore });
+    dialog = { kind: 'job', job: r.job };
+  } catch (e) {
+    dialog = null;
+    message = (e as Error).message;
+    updateFooter();
+  }
+  drawDialog();
+  void pollStage();
+}
+
+async function pollStage(): Promise<void> {
+  while (dialog?.kind === 'job' && dialog.job.running) {
+    await new Promise((r) => setTimeout(r, 800));
+    try {
+      const r = await api<{ job: StageJob | null; states: Record<string, StagedState> | null }>('/api/stage/job');
+      if (!r.job || dialog?.kind !== 'job') return;
+      dialog.job = r.job;
+      if (r.states) {
+        stageStates = r.states;
+        if (show === 'staged' || show === 'unstaged') refilter();
+        if (view === 'grid') drawGrid();
+        updateFooter();
+      }
+      drawDialog();
+    } catch {
+      // Keep asking; the server may be busy copying.
+    }
+  }
 }
 
 // ---- Grid (virtualized) ----
@@ -650,6 +809,10 @@ const OP_KEYS: Record<string, Op> = {
 };
 
 document.addEventListener('keydown', (e) => {
+  if (dialog) {
+    if (e.code === 'Escape') closeDialog();
+    return;
+  }
   const target = e.target as HTMLElement;
   if (target.tagName === 'SELECT' || target.tagName === 'INPUT') return;
   const cmd = e.metaKey || e.ctrlKey;
@@ -814,8 +977,11 @@ async function start(): Promise<void> {
     items: Item[];
     place: { view: string | null; captureId: string | null; filters: { show?: Show; batch?: string; sizeIndex?: number; helpOpen?: boolean } | null } | null;
     undo: { canUndo: boolean; canRedo: boolean };
+    staging: { rootId: string; rootPath: string; states: Record<string, StagedState> } | null;
   }>('/api/cull/state');
   items = s.items;
+  staging = s.staging ? { rootId: s.staging.rootId, rootPath: s.staging.rootPath } : null;
+  stageStates = s.staging?.states ?? {};
   for (const it of items) byId.set(it.captureId, it);
   undoState = s.undo;
   const f = s.place?.filters ?? {};

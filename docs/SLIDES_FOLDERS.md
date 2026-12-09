@@ -153,7 +153,7 @@ Tedography isn't affected by deletions here: it keeps its own copy of any displa
 - Briefly, while `stage-import` copies: `.<stem>.ARW.<pid>.tmp`, renamed into place once both hashes match.
 
 **Who writes it:**
-- **SlideScan's `stage-import`** copies ARWs in, and only ARWs:
+- **SlideScan's `stage-import`**, run by Claude or from the cull screen's **Stage for import** button, copies ARWs in, and only ARWs:
   - it verifies each copy's SHA-256, keeps the original's date, and records the copy in its database;
   - it never overwrites: an ARW already present with the right hash is reused, and a wrong one is an error.
 - **Tedography** writes:

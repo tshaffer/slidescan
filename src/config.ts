@@ -12,6 +12,9 @@ export interface Config {
   cleanedDir: string;
   /** Hand restorations and their working files; registered hand edits must be inside it. */
   handEditsDir: string;
+  /** Where the cull screen's Stage button copies ARWs: a Tedography storage root, and its ID. */
+  importRootId: string;
+  importRoot: string;
   dbPath: string;
   excludeDirs: string[];
 }
@@ -19,6 +22,8 @@ export interface Config {
 export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slides/Processed';
 export const DEFAULT_CLEANED_DIR = '/Volumes/ShMedia/Tedography/Slides/Cleaned';
 export const DEFAULT_HAND_EDITS_DIR = '/Volumes/ShMedia/Tedography/Slides/Hand Edits';
+export const DEFAULT_IMPORT_ROOT_ID = 'slides';
+export const DEFAULT_IMPORT_ROOT = '/Volumes/ShMedia/Tedography/Slides/Library';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -32,7 +37,7 @@ export function expandHome(value: string): string {
  */
 export function loadConfig(flags: { root?: string; reports?: string; db?: string; config?: string }): Config {
   const configPath = flags.config ? path.resolve(flags.config) : path.join(projectDir, 'slidescan.config.json');
-  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; cleanedDir?: string; handEditsDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
+  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; cleanedDir?: string; handEditsDir?: string; importRootId?: string; importRoot?: string; dbPath?: string; excludeDirs?: string[] } = {};
   if (fs.existsSync(configPath)) {
     fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as typeof fileConfig;
   }
@@ -74,5 +79,8 @@ export function loadConfig(flags: { root?: string; reports?: string; db?: string
     }
   }
 
-  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, cleanedDir, handEditsDir, dbPath, excludeDirs };
+  const importRootId = fileConfig.importRootId ?? DEFAULT_IMPORT_ROOT_ID;
+  const importRoot = path.resolve(expandHome(fileConfig.importRoot ?? DEFAULT_IMPORT_ROOT));
+
+  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, cleanedDir, handEditsDir, importRootId, importRoot, dbPath, excludeDirs };
 }
