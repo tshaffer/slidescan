@@ -164,7 +164,7 @@ Tedography isn't affected by deletions here: it keeps its own copy of any displa
 
 **Who reads it:**
 - **Tedography** serves originals and displays from here.
-- **SlideScan's `stage-import`** checks which ARWs are already present.
+- **SlideScan's `stage-import`** checks which ARWs are already present, and **`import-status`** checks which staged ARWs are still here.
 - **backerUpper** copies it to SHAFFEROTO (`TedographyBackups/Slides/Library`).
 
 **Who deletes from it:**

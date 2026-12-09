@@ -4,12 +4,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { afterEach, beforeEach, describe, test } from 'node:test';
 import sharp from 'sharp';
-import { allRows } from '../src/db.js';
+import { allRows, oneRow } from '../src/db.js';
 import { setDecisions, setSettings } from '../src/decisions/decisions.js';
 import { runFeatures } from '../src/features/run.js';
 import { runRender } from '../src/process/renderRun.js';
 import { applyCull, cullItems } from '../src/cull/cull.js';
 import { runCleanup } from '../src/cleanup/cleanupRun.js';
+import { databaseOfUri, importStatus, readEnvValue, statusSummary, StatusError, writeStatusReport, type TedographyAsset } from '../src/import/status.js';
 import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregisterDisplay } from '../src/import/displays.js';
 import { groupOf, stageImport, StageError, type ImportGroup, type StageOptions } from '../src/import/stage.js';
 import { MANIFEST_KIND } from '../src/process/stageE.js';
@@ -444,5 +445,84 @@ describe('Phase 4: registered displays and stage-import', () => {
     assert.ok(fs.existsSync(r.report) && fs.existsSync(r.reportJson));
     // Nothing but ARWs in the root.
     assert.ok(Object.keys(snapshot(path.join(base, 'lib1'))).every((f) => f.endsWith('.ARW')));
+  });
+
+  // ------------------------------------------------------------ import-status
+
+  test('18. import-status: imported, display out of date, no longer in a group, staged, trashed, not staged', async () => {
+    await stage('keep'); // copies 1, 2, 5 into lib1
+    await stage('tone'); // copies 3
+    const copyOf = (name: string) =>
+      oneRow<{ relative_path: string }>(sandbox.db, 'SELECT relative_path FROM import_copies WHERE root_id = ? AND capture_id = ?', 'pilot', id(name))!.relative_path;
+    fs.rmSync(path.join(base, 'lib1', copyOf('T001/DSC00003'))); // trashed in Tedography
+    const renderSha = (name: string) => sha(path.join(dirs.processedDir, `${name}.jpg`));
+    const asset = (name: string, displayContentHash: string | null, more: Partial<TedographyAsset> = {}): TedographyAsset => ({
+      id: `ted-${name}`,
+      externalSourceId: id(name),
+      displayContentHash,
+      originalStorageRootId: 'pilot',
+      photoState: 'New',
+      albums: ['Slide Pilot'],
+      ...more
+    });
+    const before = snapshot(base);
+    const r = importStatus(sandbox.db, {
+      rootId: 'pilot',
+      database: 'tedography_test',
+      assets: [
+        asset('T001/DSC00001', renderSha('T001/DSC00001')),
+        asset('T001/DSC00002', 'an-older-display'),
+        asset('T002/DSC00007', renderSha('T002/DSC00007')), // discarded since
+        { ...asset('T001/DSC00001', renderSha('T001/DSC00001')), id: 'ted-dup' },
+        { ...asset('T001/DSC00001', null), externalSourceId: 'cap_not-a-slide' }
+      ]
+    });
+    const by = new Map(r.rows.map((x) => [x.name, x]));
+    assert.equal(by.get('T001/DSC00001')!.status, 'imported');
+    assert.match(by.get('T001/DSC00001')!.detail!, /2 Tedography photos carry this capture ID/);
+    assert.deepEqual(by.get('T001/DSC00001')!.albums, ['Slide Pilot']);
+    assert.equal(by.get('T001/DSC00002')!.status, 'display-out-of-date');
+    assert.equal(by.get('T002/DSC00007')!.status, 'imported-not-in-group');
+    assert.equal(by.get('T002/DSC00005')!.status, 'staged');
+    assert.equal(by.get('T001/DSC00003')!.status, 'trashed');
+    assert.match(by.get('T001/DSC00003')!.detail!, /--restore T001\/DSC00003/);
+    for (const n of ['T001/DSC00004', 'T002/DSC00006']) {
+      assert.equal(by.get(n)!.status, 'not-staged');
+      assert.equal(by.get(n)!.ready, true);
+    }
+    assert.equal(r.rows.length, 7);
+    assert.deepEqual(r.unknownAssets.map((a) => a.externalSourceId), ['cap_not-a-slide']);
+    assert.deepEqual(snapshot(base), before, 'import-status changed a file');
+
+    // A newly registered hand edit puts the imported slide out of date.
+    const edit = await writeImage(path.join(dirs.handEditsDir, 'T001', 'e1.jpg'));
+    await register('T001/DSC00001', edit);
+    const r2 = importStatus(sandbox.db, { rootId: 'pilot', database: 'x', assets: [asset('T001/DSC00001', renderSha('T001/DSC00001'))] });
+    const one = r2.rows.find((x) => x.name === 'T001/DSC00001')!;
+    assert.equal(one.status, 'display-out-of-date');
+    assert.equal(one.display, 'hand');
+
+    // Not approved: not staged, and not ready.
+    setSettings(sandbox.db, [{ captureId: id('T001/DSC00004'), patch: { status: 'unreviewed' } }]);
+    const r3 = importStatus(sandbox.db, { rootId: 'pilot', database: 'x', assets: [] });
+    const four = r3.rows.find((x) => x.name === 'T001/DSC00004')!;
+    assert.equal(four.ready, false);
+    assert.match(four.detail!, /not approved/);
+
+    const files = writeStatusReport(r, dirs.reportsDir);
+    assert.equal(fs.readFileSync(files.csv, 'utf-8').trim().split('\n').length, 8);
+    const text = fs.readFileSync(files.text, 'utf-8');
+    assert.match(text, /imported, display out of date \(1\):\n  T001\/DSC00002/);
+    assert.match(statusSummary(r), /staged, not imported +1 +0 +0 +0 +0 +1/);
+  });
+
+  test('19. import-status reads MONGODB_URI from the .env and its database name', () => {
+    const env = path.join(base, 'test.env');
+    fs.writeFileSync(env, '# comment\nOTHER=1\nexport MONGODB_URI="mongodb+srv://u:p@cluster.example/tedography?retryWrites=true"\n');
+    const uri = readEnvValue(env, 'MONGODB_URI');
+    assert.equal(databaseOfUri(uri), 'tedography');
+    assert.equal(databaseOfUri('mongodb://localhost:27017'), null);
+    assert.throws(() => readEnvValue(env, 'MISSING'), StatusError);
+    assert.throws(() => readEnvValue(path.join(base, 'nope.env'), 'MONGODB_URI'), /isn't readable/);
   });
 });

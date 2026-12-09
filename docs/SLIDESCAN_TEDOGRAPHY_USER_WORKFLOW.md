@@ -108,6 +108,28 @@ You can import in groups or return to additional slides later. An unchanged mani
 - **State:** New;
 - **Display:** shown as "ARW → JPG" in the info bar.
 
+### See what's imported and what isn't
+
+Ask Claude to run **`import-status`**. It's read-only on both sides: it only queries SlideScan's database and only reads Tedography's.
+
+**How it works:** it matches SlideScan's capture IDs with the photos in Tedography's database, since each imported slide carries its capture ID as its External ID. It sorts every slide into one of these:
+
+| Status | Meaning |
+|---|---|
+| imported | In Tedography, showing the display SlideScan would use now. |
+| imported, display out of date | In Tedography, but SlideScan now has a different display for it, such as a newly registered hand edit. Stage it with `--only` and import with **Replace changed displays**. |
+| imported, no longer in a group | In Tedography, but discarded or rejected in SlideScan since. |
+| staged, not imported | Its ARW is in `Slides/Library`, but its manifest hasn't been imported. |
+| trashed | Copied before, but gone from `Slides/Library` and not in Tedography. The report gives the `--restore` argument. |
+| not staged yet | In an import group, not copied yet. Slides that aren't ready to stage (not approved, or an out-of-date render) are listed separately. |
+
+**What you get:**
+- a summary by status and group, in the terminal;
+- a report with a by-batch table and the slides needing attention;
+- a CSV with one row per slide: its Tedography album and review state.
+
+They're in `~/src/slidescanReports/import/slides/status-<time>.txt` and `.csv`.
+
 ### Albums for import and deferred editing
 
 Phase 4 plans separate manifests, with one group per slide:
@@ -315,6 +337,7 @@ Accepted automatic cleanup takes precedence over SlideScan's normal render, just
 | Save hand-edit association and working-file paths (PSD, working ARW + XMP) | **Yes** | `display-register --work` |
 | List hand edits by status, to clean up rejected ones | **Yes** | `display-list` (read-only); you delete in Finder |
 | Stage one batch at a time | **Yes** | `stage-import --batch` |
+| Report what's imported, staged, trashed or not yet staged | **Yes** | `import-status` (read-only on both sides) |
 | External editing of RAW from Adobe | **Yes, using existing Adobe tools** | Does **not** change archived ARW or automatically update display |
 | Separate edited version through Edit Queue | **Yes, existing Tedography workflow** | Verified on a slide in the pilot; the date stays unknown |
 | Automatically carry SlideScan orientation/crop into Camera Raw | **No / under test** | XMP experiment is separate and not implemented |

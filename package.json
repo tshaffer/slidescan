@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "exiftool-vendored": "^39.4.0",
+    "mongodb": "^7.10.0",
     "sharp": "^0.35.6"
   },
   "devDependencies": {

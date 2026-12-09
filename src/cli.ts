@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import { parseArgs } from 'node:util';
-import { loadConfig } from './config.js';
+import { expandHome, loadConfig } from './config.js';
 import type { CaptureRow, Db, FileRow, IssueRow, RunRow } from './db.js';
 import { allRows, oneRow, openDb } from './db.js';
 import { formatBytes, renderSummaryText, writeReports } from './reports.js';
@@ -32,6 +32,7 @@ import { importLabels, loadPairs, measureAccuracy, seedKnownLabels, writeCalibra
 import path from 'node:path';
 import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregisterDisplay } from './import/displays.js';
 import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup } from './import/stage.js';
+import { importStatus, readTedographyAssets, statusSummary, StatusError, writeStatusReport } from './import/status.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -132,6 +133,12 @@ Phase 4 (import into Tedography; never writes to the scans):
                        <reports>/import/<root-id>/.  --root-id <id> --dest <folder> --group <${IMPORT_GROUPS.join('|')}>
                        [--batch <name,...>] [--only <batch/stem,...> | --only-file <list>] [--restore <batch/stem,...>]
                        [--dry-run] [--quick: reused copies checked by size and time instead of re-hashed]
+  import-status        Read-only: which slides are imported into Tedography, which are staged but not imported,
+                       trashed, or not staged yet, by group and batch, from SlideScan's records and Tedography's
+                       database (only read). Report to <reports>/import/<root-id>/status-<time>.txt and .csv.
+                       --root-id <id> (default slides); --tedography-env <file> (default
+                       ~/src/tedography/apps/api/.env, for MONGODB_URI); --tedography-db <name> (default: the
+                       database in MONGODB_URI)
 
 Options:
   --root <path>        Source root (default: sourceRoot in slidescan.config.json)
@@ -175,6 +182,8 @@ async function main(): Promise<number> {
       work: { type: 'string', multiple: true },
       replace: { type: 'boolean' },
       'allow-mismatch': { type: 'boolean' },
+      'tedography-env': { type: 'string' },
+      'tedography-db': { type: 'string' },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -251,6 +260,7 @@ async function main(): Promise<number> {
       case 'display-list':
       case 'cleanup-accept':
       case 'stage-import':
+      case 'import-status':
         return await phase4Command(db, config, command, argument, argument2, values);
       default:
         process.stderr.write(`Unknown command: ${command}\n\n${usage}`);
@@ -910,7 +920,7 @@ async function phase4Command(
   command: string,
   argument: string | undefined,
   argument2: string | undefined,
-  values: { note?: string; work?: string[]; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string }
+  values: { note?: string; work?: string[]; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
 ): Promise<number> {
   const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
   try {
@@ -1020,9 +1030,19 @@ async function phase4Command(
         );
         return r.counts.error ? 2 : 0;
       }
+      case 'import-status': {
+        const rootId = values['root-id'] ?? 'slides';
+        const envFile = path.resolve(expandHome(values['tedography-env'] ?? '~/src/tedography/apps/api/.env'));
+        process.stderr.write(`Reading Tedography's database (read-only)…\n`);
+        const t = await readTedographyAssets({ envFile, database: values['tedography-db'] });
+        const r = importStatus(db, { rootId, database: t.database, assets: t.assets });
+        const files = writeStatusReport(r, config.reportsDir);
+        process.stdout.write(`${statusSummary(r)}\nReport: ${files.text}\nCSV:    ${files.csv}\n`);
+        return 0;
+      }
     }
   } catch (error) {
-    if (error instanceof DisplayError || error instanceof StageError) {
+    if (error instanceof DisplayError || error instanceof StageError || error instanceof StatusError) {
       process.stderr.write(`${error.message}\n`);
       return 1;
     }

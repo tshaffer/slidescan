@@ -143,7 +143,7 @@ async function copyVerified(source: string, dest: string, expectedSha: string): 
 }
 
 /** Local time, e.g. 2026-12-08T10-22-02. */
-function timestamp(): string {
+export function timestamp(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}T${p(d.getHours())}-${p(d.getMinutes())}-${p(d.getSeconds())}`;
