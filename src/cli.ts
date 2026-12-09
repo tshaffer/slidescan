@@ -30,6 +30,8 @@ import { writeCullReport } from './cull/report.js';
 import { FAR_DETECTOR_VERSION, HASH_THRESHOLD, runFarSearch } from './duplicates/collection.js';
 import { importLabels, loadPairs, measureAccuracy, seedKnownLabels, writeCalibrationSheet, writeGroupSheet, type PairRow } from './duplicates/calibration.js';
 import path from 'node:path';
+import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregisterDisplay } from './import/displays.js';
+import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup } from './import/stage.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -109,6 +111,25 @@ Phase 2 (never writes to the source tree; everything goes in <reports>/cache):
                        (read-only; ~135 GB, takes a while), then write <reports>/final/phase2-report.html
                        with counts by decision and batch.  --quick checks sizes and times only.
 
+Phase 4 (import into Tedography; never writes to the scans):
+  display-register <batch/stem> <file>
+                       Register a hand edit (a JPEG inside handEditsDir, upright, at least 1000 px) as the
+                       slide's display in every later manifest.  --work <path> (repeatable) records working
+                       files (PSD, etc.); --note "<text>"; --replace replaces an existing registration.
+  display-unregister <batch/stem>
+                       The slide goes back to its render. Logged.
+  display-list         Read-only: every JPEG in handEditsDir, and every registered cleaned JPEG, as
+                       registered / superseded / never registered / missing / changed.  --batch <name,...>
+  cleanup-accept <choices file>
+                       Register the cleaned JPEG of every "Use cleaned" slide in the cleanup sheet's Copy
+                       choices output (save it to a file first). "Needs hand fix" slides are listed.
+                       --replace replaces a different registered cleaned JPEG.
+  stage-import         Copy the selected slides' ARWs into a Tedography storage root (verified, never
+                       overwriting) and write a supplied-display manifest and report to
+                       <reports>/import/<root-id>/.  --root-id <id> --dest <folder> --group <${IMPORT_GROUPS.join('|')}>
+                       [--batch <name,...>] [--only <batch/stem,...> | --only-file <list>] [--restore <batch/stem,...>]
+                       [--dry-run] [--quick: reused copies checked by size and time instead of re-hashed]
+
 Options:
   --root <path>        Source root (default: sourceRoot in slidescan.config.json)
   --reports <path>     Reports folder (default: reportsDir in slidescan.config.json)
@@ -140,10 +161,20 @@ async function main(): Promise<number> {
       exclude: { type: 'string' },
       limit: { type: 'string' },
       'null-test': { type: 'boolean' },
+      'root-id': { type: 'string' },
+      dest: { type: 'string' },
+      group: { type: 'string' },
+      batch: { type: 'string' },
+      only: { type: 'string' },
+      'only-file': { type: 'string' },
+      restore: { type: 'string' },
+      'dry-run': { type: 'boolean' },
+      work: { type: 'string', multiple: true },
+      replace: { type: 'boolean' },
       help: { type: 'boolean', short: 'h' }
     }
   });
-  const [command, argument] = positionals;
+  const [command, argument, argument2] = positionals;
   if (!command || values.help) {
     process.stdout.write(usage);
     return command ? 0 : 1;
@@ -211,6 +242,12 @@ async function main(): Promise<number> {
         return await reviewCommand(db, config, Number(values.port ?? 4510));
       case 'contact-sheet':
         return await contactSheetCommand(db, config, Number(values.count ?? 140));
+      case 'display-register':
+      case 'display-unregister':
+      case 'display-list':
+      case 'cleanup-accept':
+      case 'stage-import':
+        return await phase4Command(db, config, command, argument, argument2, values);
       default:
         process.stderr.write(`Unknown command: ${command}\n\n${usage}`);
         return 1;
@@ -857,4 +894,120 @@ function cullReportCommand(db: Db, config: ReturnType<typeof loadConfig>): numbe
   const r = writeCullReport(db, config.reportsDir);
   process.stdout.write(`${r.summary}\n  ${r.html}\n`);
   return 0;
+}
+
+function list(v: string | undefined): string[] {
+  return (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
+}
+
+async function phase4Command(
+  db: Db,
+  config: ReturnType<typeof loadConfig>,
+  command: string,
+  argument: string | undefined,
+  argument2: string | undefined,
+  values: { note?: string; work?: string[]; replace?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string }
+): Promise<number> {
+  const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
+  try {
+    switch (command) {
+      case 'display-register': {
+        if (!argument || !argument2) throw new DisplayError('Usage: display-register <batch/stem> <file> [--work <path>]... [--note "..."] [--replace]');
+        const r = await registerHandEdit(db, folders, { slide: argument, file: argument2, work: values.work, note: values.note ?? null, replace: values.replace === true });
+        const g = r.registration;
+        process.stdout.write(
+          r.unchanged
+            ? `${r.slide.name}: already registered with this file; nothing changed.\n`
+            : `${r.slide.name}: registered ${g.path} (${g.width}×${g.height}, SHA-256 ${g.sha256.slice(0, 12)}…) as its display.\n` +
+                (g.work.length ? `  Working files: ${g.work.join(', ')}\n` : '') +
+                (r.replaced ? `  Replaced ${r.replaced.kind} ${r.replaced.path} (kept in the log).\n` : '') +
+                `  Next: stage-import, then import with "Replace changed displays" if it's already in Tedography.\n`
+        );
+        return 0;
+      }
+      case 'display-unregister': {
+        if (!argument) throw new DisplayError('Usage: display-unregister <batch/stem>');
+        const r = unregisterDisplay(db, argument);
+        process.stdout.write(`${r.slide.name}: unregistered ${r.removed.kind} ${r.removed.path}; it uses its render again. The file itself is untouched.\n`);
+        return 0;
+      }
+      case 'display-list': {
+        const r = listDisplays(db, folders, { batches: values.batch ? list(values.batch) : undefined });
+        const labels = { registered: 'Registered (current display; keep)', superseded: 'Superseded (safe to delete; kept as history)', 'never-registered': 'Never registered (safe to delete)', missing: 'ERROR: registered but missing', changed: 'ERROR: registered but changed' } as const;
+        process.stdout.write(`Hand edits: ${config.handEditsDir}\nCleaned:    ${config.cleanedDir}\n`);
+        for (const status of Object.keys(labels) as Array<keyof typeof labels>) {
+          const files = r.files.filter((f) => f.status === status);
+          if (!files.length) continue;
+          process.stdout.write(`\n${labels[status]} (${files.length}):\n`);
+          for (const f of files) {
+            process.stdout.write(`  ${f.kind === 'cleaned' ? '[cleaned] ' : ''}${f.path}${f.slide ? `  → ${f.slide}` : ''}${f.detail ? `  — ${f.detail}` : ''}\n`);
+            for (const w of f.work) process.stdout.write(`      working file: ${w}\n`);
+          }
+        }
+        if (r.otherFiles.length) process.stdout.write(`\nOther files in the hand-edits folder (${r.otherFiles.length}):\n${r.otherFiles.map((f) => `  ${f}`).join('\n')}\n`);
+        if (!r.files.length && !r.otherFiles.length) process.stdout.write('\nNo files.\n');
+        process.stdout.write('\nNothing was changed. SlideScan never deletes these files; delete in Finder if you choose.\n');
+        return r.files.some((f) => f.status === 'missing' || f.status === 'changed') ? 2 : 0;
+      }
+      case 'cleanup-accept': {
+        if (!argument) throw new DisplayError('Usage: cleanup-accept <choices file>  (the cleanup sheet\'s Copy choices, saved to a file)');
+        const r = await acceptCleanups(db, folders, { choicesText: fs.readFileSync(argument, 'utf-8'), reportsDir: config.reportsDir, replace: values.replace === true });
+        const show = (title: string, items: string[]) => (items.length ? `${title} (${items.length}):\n${items.map((x) => `  ${x}`).join('\n')}\n` : '');
+        process.stdout.write(
+          `Registered ${r.registered.length}, already registered ${r.unchanged.length}, needs hand fix ${r.handFix.length}, conflicts ${r.conflicts.length}, errors ${r.errors.length}.\n` +
+            show('Registered', r.registered) +
+            show('Needs hand fix (not registered)', r.handFix) +
+            show('Conflicts (left as is)', r.conflicts) +
+            show('Errors (not registered)', r.errors)
+        );
+        return r.errors.length ? 2 : 0;
+      }
+      case 'stage-import': {
+        const rootId = values['root-id'];
+        const dest = values.dest;
+        const group = values.group as ImportGroup | undefined;
+        if (!rootId || !dest || !group) throw new StageError(`Usage: stage-import --root-id <id> --dest <folder> --group <${IMPORT_GROUPS.join('|')}> [...]`);
+        if (values.only && values['only-file']) throw new StageError('Use --only or --only-file, not both.');
+        const only = values['only-file']
+          ? fs.readFileSync(values['only-file'], 'utf-8').split(/\r?\n/).map((l) => l.replace(/#.*/, '').trim()).filter(Boolean)
+          : values.only
+            ? list(values.only)
+            : undefined;
+        const onProgress = progress();
+        const r = await stageImport(db, {
+          sourceRoot: config.sourceRoot,
+          processedDir: config.processedDir,
+          cleanedDir: config.cleanedDir,
+          handEditsDir: config.handEditsDir,
+          reportsDir: config.reportsDir,
+          rootId,
+          rootPath: path.resolve(dest),
+          group,
+          batches: values.batch ? list(values.batch) : undefined,
+          only,
+          restore: list(values.restore),
+          dryRun: values['dry-run'] === true,
+          quick: values.quick === true,
+          concurrency: Number(values.concurrency ?? 3),
+          onProgress: (d, t) => onProgress('stage-import', d, t)
+        });
+        process.stderr.write('\n');
+        const problems = r.slides.filter((s) => s.action === 'error' || s.action === 'missing');
+        process.stdout.write(
+          `${stageSummary(r)}\n` +
+            (problems.length ? `${problems.slice(0, 30).map((s) => `  ${s.action === 'error' ? 'ERROR' : 'missing'} ${s.name}: ${s.detail}`).join('\n')}\n${problems.length > 30 ? `  … and ${problems.length - 30} more in the report\n` : ''}` : '') +
+            `Report:   ${r.report}\n` +
+            (r.manifest ? `Manifest: ${r.manifest}\n` : '')
+        );
+        return r.counts.error ? 2 : 0;
+      }
+    }
+  } catch (error) {
+    if (error instanceof DisplayError || error instanceof StageError) {
+      process.stderr.write(`${error.message}\n`);
+      return 1;
+    }
+    throw error;
+  }
+  return 1;
 }

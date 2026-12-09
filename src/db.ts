@@ -417,6 +417,52 @@ const migrations: string[] = [
     created_at TEXT NOT NULL
   );
   CREATE INDEX cull_orient_events_action ON cull_orient_events(action_id);
+  `,
+  // Phase 4: registered display images (an accepted cleanup or a hand edit takes the place of
+  // the render in every later manifest), with a log of every register and unregister; and
+  // the ARW copies made into each Tedography storage root.
+  `
+  CREATE TABLE display_replacements (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    kind TEXT NOT NULL,                -- 'cleaned' (in cleanedDir) | 'hand' (in handEditsDir)
+    path TEXT NOT NULL,                -- relative to its folder
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    width INTEGER NOT NULL,
+    height INTEGER NOT NULL,
+    note TEXT,
+    work_json TEXT NOT NULL DEFAULT '[]',  -- working files (PSD etc.), absolute paths
+    registered_at TEXT NOT NULL
+  );
+  CREATE TABLE display_events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    action TEXT NOT NULL,              -- 'register' | 'unregister'
+    kind TEXT,
+    path TEXT,
+    sha256 TEXT,
+    note TEXT,
+    work_json TEXT,
+    prev_json TEXT,                    -- the registration it replaced or removed, if any
+    created_at TEXT NOT NULL
+  );
+  CREATE INDEX display_events_capture ON display_events(capture_id);
+  CREATE TABLE import_roots (
+    root_id TEXT PRIMARY KEY,
+    root_path TEXT NOT NULL,
+    created_at TEXT NOT NULL
+  );
+  CREATE TABLE import_copies (
+    root_id TEXT NOT NULL REFERENCES import_roots(root_id),
+    capture_id TEXT NOT NULL REFERENCES captures(capture_id),
+    relative_path TEXT NOT NULL,       -- <batch>/<stem>.ARW, relative to the root
+    sha256 TEXT NOT NULL,
+    bytes INTEGER NOT NULL,
+    mtime_ms REAL NOT NULL,
+    how TEXT NOT NULL,                 -- 'copied' | 'adopted' | 'restored'
+    copied_at TEXT NOT NULL,
+    PRIMARY KEY (root_id, capture_id)
+  );
   `
 ];
 

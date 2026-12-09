@@ -1,6 +1,7 @@
 # Phase 4: import into Tedography — implementation plan
 
-Status: **draft for review, December 8, 2026. Not implemented.**
+Status: **components 1 and 2 implemented December 8, 2026** (`src/import/displays.ts`, `src/import/stage.ts`,
+tests in `test/import.test.ts`); the pilot is next. Differences from the plan are marked *Implemented:* below.
 Agreed by Ted and ChatGPT in the December 8 design discussion. See
 `slidescanReports/PILOT_PLAN_2026-12-08.md` for the reasoning behind it. The approved
 user-facing guide is `docs/SLIDESCAN_TEDOGRAPHY_USER_WORKFLOW.md`; update it after the pilot.
@@ -91,6 +92,7 @@ A new table, `display_replacements`, with one row per capture:
 - **when it was registered**
 
 Every register and unregister is also appended to a log table, so the history is kept and Z-style undo is possible.
+*Implemented:* the log (`display_events`) is kept; there's no undo command, since `display-register --replace` and `display-unregister` cover it.
 
 ### Commands
 
@@ -127,12 +129,14 @@ It also lists registered `cleaned` files from `Slides/Cleaned`, with the same st
 ## 3. Component 2: `stage-import`, the copy-and-manifest command
 
 ```
-pnpm inventory stage-import --root-id <id> --root <dir> --group <keep|tone|restoration|both>
+pnpm inventory stage-import --root-id <id> --dest <dir> --group <keep|tone|restoration|both>
                             [--batch <name,…>] [--only <batch/stem,…> | --only-file <list>] [--dry-run]
-                            [--restore <batch/stem,…>]
+                            [--restore <batch/stem,…>] [--quick]
 ```
 
-The same command serves the pilot (`--root-id slidepilot --root /Volumes/ShMedia/Tedography/Slides/Pilot/originals`) and the real import (`--root-id slides --root /Volumes/ShMedia/Tedography/Slides/Library`).
+The same command serves the pilot (`--root-id slidepilot --dest /Volumes/ShMedia/Tedography/Slides/Pilot/originals`) and the real import (`--root-id slides --dest /Volumes/ShMedia/Tedography/Slides/Library`).
+
+*Implemented:* the folder option is `--dest`, because `--root` already means SlideScan's source folder. A slide named with `--only` that isn't in the requested group is reported as an error, so `--only` lists are per group. The root folder and its parents are created on the first real run, but only on a connected drive. Report and manifest names use local time.
 
 ### Selection
 
@@ -221,20 +225,41 @@ These are added to the existing test suite, using temporary folders and a tempor
 15. **Manifest fields:** absolute display paths, SHAs re-hashed, capture IDs present.
 16. **Tedography accepts the manifest.** This isn't a SlideScan test, since Tedography's code isn't touched: it happens in the pilot. Tedography's Import dialog always runs a dry run first, and that dry run checks every entry, including display files outside the root given as absolute paths (ChatGPT's point 1). The import then confirms the copy into `.tedography-display/` and the hash check.
 
+### Results (December 8, 2026)
+
+- **Tests:** tests 1–15 are in `test/import.test.ts`, plus one for unapproved and out-of-date slides. The full suite passes (185 tests), and typecheck passes.
+- **Dry run on the real collection, all four groups:** 2,247 keep, 440 tone, 479 restoration, 7 both. That's every culled slide (3,173), with 0 errors; every render is current and approved. Nothing was copied or recorded.
+- **The two leftover `TBatch-2/cleaned` records** are marked rejected, with a note. They were database records only. The database was backed up first: `backups/inventory-before-phase4-20261208-1021.sqlite`. `final-report --quick` now shows 0 undecided; its only remaining "not ready" reason is `--quick` itself, since the verdict needs a full re-hash.
+- **`display-list`:** the two TBatch-2 hand edits show as never registered.
+
 ## 5. The pilot
 
 ### Slides
 
-About 8 approved keepers:
-- a plain 180° slide;
-- a 90° slide;
-- a mirrored slide;
-- a cut-off slide;
-- a slide with a manual crop;
-- **TBatch-2/DSC04579,** which has Ted's hand-cleaned JPEG;
-- one slide each from two other batches.
+About 8 approved keepers, plus **3 pending slides** (one tone, one cleanup, one both), so the album groups can be tested.
 
-Plus **3 pending slides** (one tone, one cleanup, one both), so the album groups can be tested.
+*Implemented:* chosen December 8. Every one is approved with a current render.
+
+**Keep group (8):**
+
+| Case | Slide | Orientation |
+|---|---|---|
+| Plain 180° | T001/DSC02587 | 3 |
+| 90° | TBatch-3/DSC04684 | 6 |
+| 270° | TBatch-6/DSC05609 | 8 |
+| Mirrored | T002/DSC02696 | 7 |
+| Cut-off | T007/DSC03331 | 3 |
+| Manual crop | T003/DSC02796 | 3 |
+| Upright as scanned | T006/DSC03268 | 1 |
+| Another batch | TAaron-1/DSC06928 | 3 |
+
+**Pending groups (3):**
+
+| Group | Slide | Notes |
+|---|---|---|
+| Tone | T005/DSC03010 | |
+| Restoration | TBatch-2/DSC04579 | Has Ted's hand-cleaned JPEG; also mirrored (orientation 4). So the replacement test runs in the restoration group. |
+| Both | T004/DSC02961 | |
 
 ### Isolated Tedography
 
@@ -284,6 +309,34 @@ Claude prepares; Ted runs every import from Tedography's Import dialog.
 ### Report
 
 Pass or fail for each step, with screenshots, for Ted and ChatGPT to review.
+
+### Pilot results (December 8, 2026)
+
+All eight steps passed. The pilot ran against an isolated Tedography: database `tedography_pilot`, storage root `slidepilot` at `Slides/Pilot/originals`, and every derived and Edit Queue folder under `Slides/Pilot`.
+
+| Step | Result | Evidence |
+|---|---|---|
+| 1. Stage | Pass | 11 ARWs copied and hash-verified; 4 manifests (keep 8, tone 1, restoration 1, both 1). |
+| 2. Import keep | Pass | 8 photos in Slide Pilot. Each has: its ARW as the original, a scanner role, `displaySource: supplied`, `externalSourceId` = capture ID, no capture date (source `none`), and a display copy in `.tedography-display/` byte-identical to the manifest's. Thumbnails show upright in Chrome. |
+| 3. Re-import | Pass | Check on the keep manifest: all 8 `AlreadyImported`. |
+| 4. Pending groups | Pass | Tone, restoration and both each land in their own album. Each of the 11 photos is in exactly one album. |
+| 5. Replacement | Pass | Ted's Photoshop spot-heal of DSC04579 was registered and staged (hand edit 1, ARW reused). Imported with Replace changed displays: still the same single photo in Needs Restoration, new display byte-identical to the edit, old display moved to `originals/Trash/TBatch-2/.tedography-display/`, thumbnail rebuilt. Re-check: `AlreadyImported`. `process-render` (0 rendered, 3,894 current) followed by `stage-import` produced identical manifest entries, with the hand edit still the display. |
+| 6. Trash and restore | Pass | After Ted trashed DSC06928, `stage-import` reported it missing and left it out. `--restore TAaron-1/DSC06928` copied it back, hash-verified and with the original date. Re-imported into Slide Pilot as a new photo with the same capture ID and display. |
+| 7. Edit Queue | Pass | DSC03268 exported as `DSC03268__tdg7b72b615.ARW`, edited in Camera Raw and Photoshop, and returned as `_edited.tif`. It arrived as a separate photo (`sourceAssetId` = the slide, `editMethod: manual`) in Slide Pilot. Its capture date stayed unknown even though the TIFF carries the scanner camera's date. The slide itself is unchanged. |
+| 8. Source check | Pass | `final-report --quick`: Slides/Scans unchanged, 9,254 files. "Not ready for Phase 3" only because `--quick` skips the re-hash. |
+
+**Found and fixed during the pilot:**
+
+- The "missing" message said only "Use --restore", but the option needs the slide's name. It now prints the exact argument, for example `--restore TAaron-1/DSC06928`. Tests: 185/185 pass.
+- The pilot user's PIN had to be 4 digits to match the login pad.
+
+**Observations (not failures):**
+
+- **A hand edit can be the wrong picture.** The first DSC04579 file in Hand Edits was a watermarked Dust Magic trial of the uncropped, unoriented camera frame, yet it passed every registration check. Suggested guard: warn when the edit's aspect ratio differs noticeably from the render's.
+- **Edit Queue exports the ARW, not the display.** Editing a slide that way starts from the uncropped camera frame, without SlideScan's crop, orientation or color. For slides, hand-cleaning the processed render and registering it (step 5) is the better route. The Edit Queue suits a deliberately different version.
+- **The edited photo from step 7 has no scanner role or capture ID.** Its date stayed unknown anyway, because Tedography checks the source photo.
+- **The dialog needs an absolute manifest path** (no `~`), and its album list shows only existing albums, so create albums first.
+- **The desktop app stops preview servers when the session goes idle.** That's why thumbnails briefly showed "No preview".
 
 ## 6. After a successful pilot (not part of this work)
 

@@ -3,5 +3,6 @@
   "reportsDir": "~/src/slidescanReports",
   "processedDir": "/Volumes/ShMedia/Tedography/Slides/Processed",
   "excludeDirs": [],
-  "cleanedDir": "/Volumes/ShMedia/Tedography/Slides/Cleaned"
+  "cleanedDir": "/Volumes/ShMedia/Tedography/Slides/Cleaned",
+  "handEditsDir": "/Volumes/ShMedia/Tedography/Slides/Hand Edits"
 }

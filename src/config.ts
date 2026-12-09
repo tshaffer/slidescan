@@ -10,12 +10,15 @@ export interface Config {
   processedDir: string;
   /** Cleaned copies of processed images (speck removal): same layout as processedDir. */
   cleanedDir: string;
+  /** Hand restorations and their working files; registered hand edits must be inside it. */
+  handEditsDir: string;
   dbPath: string;
   excludeDirs: string[];
 }
 
 export const DEFAULT_PROCESSED_DIR = '/Volumes/ShMedia/Tedography/Slides/Processed';
 export const DEFAULT_CLEANED_DIR = '/Volumes/ShMedia/Tedography/Slides/Cleaned';
+export const DEFAULT_HAND_EDITS_DIR = '/Volumes/ShMedia/Tedography/Slides/Hand Edits';
 
 const projectDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -29,7 +32,7 @@ export function expandHome(value: string): string {
  */
 export function loadConfig(flags: { root?: string; reports?: string; db?: string; config?: string }): Config {
   const configPath = flags.config ? path.resolve(flags.config) : path.join(projectDir, 'slidescan.config.json');
-  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; cleanedDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
+  let fileConfig: { sourceRoot?: string; reportsDir?: string; processedDir?: string; cleanedDir?: string; handEditsDir?: string; dbPath?: string; excludeDirs?: string[] } = {};
   if (fs.existsSync(configPath)) {
     fileConfig = JSON.parse(fs.readFileSync(configPath, 'utf-8')) as typeof fileConfig;
   }
@@ -64,5 +67,12 @@ export function loadConfig(flags: { root?: string; reports?: string; db?: string
     if (inside(a, b)) throw new Error(`cleanedDir (${cleanedDir}) must be separate from the source folder and the processed folder.`);
   }
 
-  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, cleanedDir, dbPath, excludeDirs };
+  const handEditsDir = path.resolve(expandHome(fileConfig.handEditsDir ?? DEFAULT_HAND_EDITS_DIR));
+  for (const other of [resolvedRoot, processedDir, cleanedDir]) {
+    if (inside(handEditsDir, other) || inside(other, handEditsDir)) {
+      throw new Error(`handEditsDir (${handEditsDir}) must be separate from the source, processed and cleaned folders.`);
+    }
+  }
+
+  return { sourceRoot: resolvedRoot, reportsDir: resolvedReports, processedDir, cleanedDir, handEditsDir, dbPath, excludeDirs };
 }

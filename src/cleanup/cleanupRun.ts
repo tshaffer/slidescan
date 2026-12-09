@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import sharp from 'sharp';
 import type { Db } from '../db.js';
+import { allRows } from '../db.js';
 import { cullItems, type CullItem } from '../cull/cull.js';
 import { OUTPUT_QUALITY } from '../process/render.js';
 import { assertOutsideSource } from '../process/safety.js';
@@ -115,6 +116,8 @@ export async function runCleanup(
   };
   const todo = items.filter((x) => !isCurrent(x));
   const errors: string[] = [];
+  // A cleaned JPEG registered as a slide's display (cleanup-accept) is never overwritten, --force or not.
+  const registered = new Set(allRows<{ path: string }>(db, `SELECT path FROM display_replacements WHERE kind = 'cleaned'`).map((r) => r.path));
   let cleaned = 0;
   const save = () => fs.writeFileSync(jsonPath, JSON.stringify([...saved.values()], null, 1));
 
@@ -122,6 +125,7 @@ export async function runCleanup(
     options.onProgress?.(n, todo.length);
     const name = `${x.batch}/${x.stem}`;
     try {
+      if (registered.has(x.outputPath)) throw new Error('its cleaned JPEG is registered as the slide\'s display, so it is not overwritten (display-unregister first to clean it again)');
       if (x.orientation !== x.renderedOrientation) throw new Error('orientation changed since it was rendered: run process-render first');
       const input = fs.readFileSync(path.join(options.processedDir, x.outputPath));
       if (createHash('sha256').update(input).digest('hex') !== x.outputSha) throw new Error('processed JPEG differs from the one recorded: run process-render first');

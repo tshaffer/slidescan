@@ -21,7 +21,14 @@
 - a required check of every **Display will be replaced** row before a replacement import;
 - keeping the Lightroom catalog edits or working-copy XMP sidecars from RAW restorations.
 
-> **Status / important distinction:** Phase 4 was **not yet implemented** when the design was written, and the pilot had **not yet run**. This document describes the **intended capabilities and user steps after a successful pilot and the subsequent production configuration**. It is not a claim that all the commands and screens work today. Steps labeled **Confirm in pilot** must be verified before relying on them. The Phase 4 plan explicitly excludes implementing XMP sidecars, historical dating, and new Tedography features.
+**Updated after the pilot (December 8, 2026):** the isolated pilot passed all eight steps (results in `PHASE4_DESIGN.md` §5, "Pilot results"). This guide now reflects what the pilot verified:
+- the manifest path must be absolute, and albums must exist before import;
+- the restore command and what a restore does and doesn't bring back;
+- where Tedography's Trash really is;
+- what the Edit Queue round trip gives a slide;
+- checking the shape of a hand edit, since SlideScan doesn't yet.
+
+> **Status:** Phase 4 is implemented, and the isolated pilot passed on December 8, 2026. Production setup (§2) still waits for your review of the pilot report and your OK. Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan explicitly excludes implementing XMP sidecars, historical dating, and new Tedography features.
 
 ## 1. The big picture
 
@@ -88,13 +95,18 @@ You will **not** use Tedography's ordinary file-import button to import these AR
 
 1. Open Tedography and its normal **Import** dialog.
 2. Choose **Import from SlideScan Manifest…**.
-3. Enter the manifest path Claude provides (located under `~/src/slidescanReports/import/slides/`).
-4. Optionally choose the destination album appropriate to that manifest.
+3. Enter the manifest path Claude provides (located under `~/src/slidescanReports/import/slides/`). **It must be the full path,** starting `/Users/tedshaffer/…`. The dialog refuses `~` ("manifestPath must be an absolute path on the server").
+4. Choose the destination album for that manifest. **The album must already exist:** the dialog lists only existing albums and can't create one. Create it first in Tedography's album tree.
 5. Click **Check**. Review its validation and entry statuses. The check alone does not import photographs.
 6. If the results are correct, click **Import** and review the result summary.
 7. Open several imported slides to confirm orientation, crop, image quality, and that **Download Original** returns the ARW. Confirm the capture date is **Unknown** unless you later establish a true historical date.
 
-You can import in groups or return to additional slides later. An unchanged manifest entry should report **AlreadyImported**, not create a duplicate asset. **Confirm in pilot:** the actual dialog, batching, results, and reimport behavior.
+You can import in groups or return to additional slides later. An unchanged manifest entry reports **AlreadyImported** and doesn't create a duplicate (verified in the pilot).
+
+**Each new photo arrives with:**
+- **Captured:** blank (unknown);
+- **State:** New;
+- **Display:** shown as "ARW → JPG" in the info bar.
 
 ### Albums for import and deferred editing
 
@@ -109,7 +121,7 @@ Phase 4 plans separate manifests, with one group per slide:
 
 These are **albums, not automatically transferred keywords**. Phase 4 adds no per-entry keyword support. You may subsequently reorganize slides into historical/family/travel albums within Tedography; batch/tray folders do not determine their eventual organization.
 
-**Important:** The manifest's selected album applies at import time to newly imported photographs. Running the same manifest a second time with a different album is **not** a general add-to-album mechanism for already-imported slides. Use Tedography's normal album management after import. **Confirm in pilot.**
+**Important:** The manifest's selected album applies at import time to newly imported photographs. Running the same manifest a second time with a different album is **not** a general add-to-album mechanism for already-imported slides. Use Tedography's normal album management after import. **Not tested in the pilot.**
 
 ## 3. Editing a slide: choose which result you want
 
@@ -139,14 +151,17 @@ Choose this for serious tonal recovery (especially clipped JPEG highlights), loc
 5. **Export a full-resolution, upright JPEG** into `/Volumes/ShMedia/Tedography/Slides/Hand Edits/`, in a subfolder named for the batch, e.g. `Slides/Hand Edits/TBatch-2/DSC04579.jpg`.
    - The name is for your convenience; registration names the slide separately.
    - **Each new version gets a new name** (`DSC04579_v2.jpg`, `_v3`, …). **Never save over a JPEG that's already registered:** its hash is recorded, so an overwritten file makes that slide an error, and it's left out of the next manifest. The image must fully decode, have its long side at least **1,000 pixels**, and have EXIF Orientation **1** (or no orientation tag). Use a sensible color profile such as sRGB for the JPEG. *Do not confuse this finished display JPEG with the original camera JPEG.*
-6. Have Claude/SlideScan run **`display-register`** for that capture, recording the hand-edited JPEG's file path and SHA-256, plus the working files with `--work`: the PSD, the working ARW copy and its `.xmp`, or a note naming the Lightroom catalog. If a previous replacement is already registered, intentional replacement requires `--replace`.
+   - **Check the shape yourself.** The finished JPEG should have the same proportions as SlideScan's render: upright and cropped. SlideScan doesn't yet compare them. In the pilot, a Dust Magic trial output of the whole uncropped camera frame, with a watermark, would have passed every check. A trial-version export is never a finished display.
+6. Have Claude/SlideScan run **`display-register`** for that capture, recording the hand-edited JPEG's file path and SHA-256, plus the working files with `--work`: the PSD, the working ARW copy and its `.xmp`.
+   - `--work` takes **file paths** only, one per `--work`. Name a Lightroom catalog in `--note` instead.
+   - With no working files, leave `--work` out. If a previous replacement is already registered, intentional replacement requires `--replace`.
 7. Have SlideScan run **`stage-import` for just this slide** (`--only TBatch-2/DSC04579`), or for just the slides you're replacing. Don't use a whole-group manifest for this; see §9, "Replace changed displays applies to the whole manifest". The ARW staging copy is verified and reused, and the manifest now points to your registered edited JPEG.
 8. In Tedography: **Import → Import from SlideScan Manifest… → Check**.
    - Confirm that **only** the slides you meant to replace show **Display changed**.
    - Then tick **Replace changed displays** and click **Check** again.
    - **Required before importing:** go through **every** row that reads **Display will be replaced**, and confirm each one is a photograph you intend to replace, by file name and batch. If any row is unexpected, don't import; find out why first (see §9).
    - Only then click **Import**.
-9. Open the slide and verify the repaired display. Its **original ARW, identity, albums, date, and other library metadata should remain unchanged**. The prior display moves into the Tedography storage root's Trash under the existing replacement behavior.
+9. Open the slide and verify the repaired display. Its **original ARW, identity, albums, date, and other library metadata should remain unchanged**. The prior display moves into the storage root's Trash: `Slides/Library/Trash/<batch>/.tedography-display/` (verified in the pilot). A later `process-render` and manifest rebuild keep your hand edit as the display.
 
 **Result:** One Tedography photograph, now displaying your restored JPEG; its unchanged ARW is still available as the original.
 
@@ -180,14 +195,19 @@ Choose this when the JPEG already contains enough usable detail and the job is m
 Choose this **only when you intentionally want an additional edited photograph**, such as a black-and-white interpretation or a separate artistic edit.
 
 1. In Tedography, add the slide to its **Edit Queue** and export it through the established external editing workflow. The exported original for a slide is the ARW.
+   - The ARW opens in Camera Raw as the **whole uncropped camera frame**: none of SlideScan's orientation, crop or color is carried over. Re-crop and re-orient it yourself.
+   - If what you want is a cleaned-up version of the same slide, Workflow B is usually easier.
 2. Import/open the exported working ARW in Lightroom Classic and edit as desired. Photoshop can be called from Lightroom for detailed retouching.
 3. Follow the existing Tedography external-editing file naming and export conventions. Use the appropriate `_edited`-named finished file and avoid filename collisions. **Consult the current `Docs/EXTERNAL_EDITING.md` for the definitive naming, folders, and steps.** This Phase 4 plan does not supersede that guide.
 4. Back in Tedography, use **Import Edited Files**. Its **Classify Edited Files** step requires your Manual/AI classification choice and **Confirm Import** before the edited file is actually imported.
-5. Verify the new edited version beside the original. For scanned slides, the established date/location inheritance rule is intended to prevent the wrong Sony scanner date from becoming the historical photo date.
+5. Verify the new edited version beside the original.
+   - **It lands in the slide's album** and is linked to the slide.
+   - **Its capture date stays unknown,** even though the finished file carries the scanning camera's date.
+   - **It isn't marked as a scanner photo** and has no SlideScan capture ID. That's expected: it's an edited version, not the slide.
 
 **Result:** The original slide remains, **plus an additional edited photograph/version**. A new Edit Queue version does **not** replace the existing supplied-display JPEG.
 
-**Pilot verification:** The Phase 4 pilot explicitly tests a full Edit Queue round trip and that a slide with an unknown date stays undated. Do not treat this slide-specific round trip as proven until the pilot passes.
+**Pilot verification:** a full round trip passed in the pilot (Camera Raw and Photoshop, returned as an `_edited.tif`). The slide's date stayed unknown, and the slide itself was unchanged.
 
 ## 7. What if I want to "update the RAW file" itself?
 
@@ -242,8 +262,11 @@ Accepted automatic cleanup takes precedence over SlideScan's normal render, just
 ### Discard or Trash an imported slide
 
 - Tedography's active library is authoritative about whether a slide remains imported; SlideScan's earlier Keep decision is just import eligibility.
-- If Tedography moves its managed ARW to `Slides/Trash`, `stage-import` remembers having copied it previously. The ARW now being absent is **reported and excluded** from future ordinary manifests. It will **not** be silently copied back into the library.
-- To **deliberately** restage such an ARW, SlideScan provides the explicit `--restore` option. **Important:** restoration of the original asset and its Tedography metadata is not guaranteed by merely restaging the ARW. Treat restoration as a separate, careful recovery operation. The pilot includes a trash/restore experiment.
+- **Trash** in Tedography deletes the photo's record and moves its ARW and display copy into `Slides/Library/Trash/<batch>/`.
+- `stage-import` remembers having copied that ARW. Once it's gone, the slide is **reported as missing and left out** of later manifests. It's **not** silently copied back into the library.
+- **To bring a trashed slide back deliberately,** name it: `stage-import … --restore TAaron-1/DSC06928`. The "missing" line in the report prints this exact argument. SlideScan copies the ARW again from `Slides/Scans`, verifies its hash, and writes a manifest; then you import it.
+- **A restored slide is a new Tedography photo.** It has the same capture ID and display as before. Anything you had set in Tedography is gone with the old record and must be set again: albums beyond the import album, dates, locations, people, keywords and rating. (Verified in the pilot.)
+- **Discard is the reversible choice.** Use Trash only for slides you never want back.
 - Do not manually move or delete files in Tedography's managed `Slides/Library` storage to perform culling.
 
 ### Roll back a display edit
@@ -280,36 +303,36 @@ Accepted automatic cleanup takes precedence over SlideScan's normal render, just
 | Verified copying of approved ARWs to Tedography-managed storage | **Yes** | SlideScan `stage-import`; separate root |
 | Manifest generation / grouping | **Yes** | Claude/SlideScan runs CLI; you use Tedography's dialog |
 | One slide asset with original ARW + processed display JPEG | **Yes** | Core supplied-display import |
-| Rerun unchanged imports without duplication | **Yes** | `AlreadyImported`; pilot-tested behavior required |
+| Rerun unchanged imports without duplication | **Yes** | `AlreadyImported`; verified in the pilot |
 | Replace displayed JPEG later without creating a new photo | **Yes** | Register → stage → Check/Replace → Import |
 | Accept automatic cleaned images | **Yes** | `cleanup-accept` from reviewed choices |
 | Save hand-edit association and working-file paths (PSD, working ARW + XMP) | **Yes** | `display-register --work` |
 | List hand edits by status, to clean up rejected ones | **Yes** | `display-list` (read-only); you delete in Finder |
 | Stage one batch at a time | **Yes** | `stage-import --batch` |
 | External editing of RAW from Adobe | **Yes, using existing Adobe tools** | Does **not** change archived ARW or automatically update display |
-| Separate edited version through Edit Queue | **Yes, existing Tedography workflow** | Must be verified on a scanned-slide asset during pilot |
+| Separate edited version through Edit Queue | **Yes, existing Tedography workflow** | Verified on a slide in the pilot; the date stays unknown |
 | Automatically carry SlideScan orientation/crop into Camera Raw | **No / under test** | XMP experiment is separate and not implemented |
 | Automatically recover JPEG-clipped highlight detail | **No** | Requires RAW development and potentially local edits |
 | Automated historical date assignment | **No** | Set dates later in Tedography |
 | Automatic per-slide keywords from manifest | **No** | Use albums |
-| Automatic restoration of a trashed Tedography photo and all metadata | **Not promised** | `--restore` only restages managed ARW |
+| Automatic restoration of a trashed Tedography photo and all metadata | **No** | `--restore <slide>` restages the ARW; the re-import is a new photo |
 | Self-service Tedography UI for SlideScan registration/staging | **Not specified** | Current plan is CLI-based, operated by Claude/SlideScan |
 
 ## 12. Pilot acceptance checklist
 
-Before treating this guide as an operational recipe, the isolated pilot should establish:
+Results of the isolated pilot, December 8, 2026 (11 slides; details in `PHASE4_DESIGN.md` §5):
 
-- [ ] The real `stage-import` copies **only** ARWs to the pilot root, verifying SHA-256 and leaving master scans untouched.
-- [ ] Tedography's manifest importer can read JPEGs from **absolute paths outside** the storage root and copy them into `.tedography-display` safely.
-- [ ] Ordinary, rotated, mirrored, manually cropped, and cut-off slides display as expected.
-- [ ] One ARW + supplied JPEG becomes **one** Tedography asset; original and display routes are correct.
-- [ ] Rerun unchanged manifest → `AlreadyImported`.
-- [ ] Registered hand edit replaces only the display on the **same** asset; a later `process-render` and manifest rebuild preserve that selection.
-- [ ] Each of the three pending album groups imports correctly (including the combined tone/restoration group).
-- [ ] Edit Queue exports an ARW, accepts a returned `_edited` version, and preserves slide metadata/date handling.
-- [ ] Trash followed by ordinary `stage-import` **does not resurrect** a discarded slide; explicit restore behavior is documented.
-- [ ] A slide rotated in Tedography shows **Display changed** in a later group manifest. A narrow `--only` manifest replaces only the intended slide.
-- [ ] No production Tedography database, production storage, or master scan folder is changed by the **isolated pilot**.
+- [x] The real `stage-import` copies **only** ARWs to the pilot root, verifying SHA-256 and leaving master scans untouched.
+- [x] Tedography's manifest importer can read JPEGs from **absolute paths outside** the storage root and copy them into `.tedography-display` safely.
+- [x] Ordinary, rotated, mirrored, manually cropped, and cut-off slides display as expected.
+- [x] One ARW + supplied JPEG becomes **one** Tedography asset. The original is the ARW and the display is the supplied JPEG. (**Download Original** itself wasn't clicked.)
+- [x] Rerun unchanged manifest → `AlreadyImported`.
+- [x] Registered hand edit replaces only the display on the **same** asset; a later `process-render` and manifest rebuild preserve that selection.
+- [x] Each of the three pending album groups imports correctly (including the combined tone/restoration group).
+- [x] Edit Queue exports an ARW, accepts a returned `_edited` version, and preserves slide metadata/date handling.
+- [x] Trash followed by ordinary `stage-import` **does not resurrect** a trashed slide; explicit restore behavior is documented (§9).
+- [ ] A slide rotated in Tedography shows **Display changed** in a later group manifest. **Not tested in the pilot;** the behavior follows from Tedography's code, so the §9 rules stand.
+- [x] No production Tedography database, production storage, or master scan folder is changed by the **isolated pilot**.
 - [ ] After the pilot, normal Tedography starts and its production library loads correctly.
 - [ ] The pilot report is reviewed **before** authorizing full import.
 
@@ -338,4 +361,4 @@ Fix it in SlideScan (cull screen or Process view), re-render, stage a narrow man
 
 ---
 
-*Documentation note: This guide is based on the supplied **draft** Phase 4 plan. After the pilot, update any commands, UI labels, file locations, and assumptions that the actual test disproves. The definitive Tedography Edit Queue procedures remain in the latest `Docs/EXTERNAL_EDITING.md`, not in this guide.*
+*Documentation note: This guide was updated after the Phase 4 pilot to match verified behavior. The definitive Tedography Edit Queue procedures remain in the latest `Docs/EXTERNAL_EDITING.md`, not in this guide.*
