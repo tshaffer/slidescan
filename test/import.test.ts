@@ -62,8 +62,9 @@ describe('Phase 4: registered displays and stage-import', () => {
     ...more
   });
   const stage = (group: ImportGroup = 'keep', more: Partial<StageOptions> = {}, rootId = 'pilot', root = 'lib1') => stageImport(sandbox.db, opts(rootId, root, group, more));
+  // The fixtures are flat single-color images the render comparison can't judge; test 17 covers it.
   const register = (slide: string, file: string, more: { replace?: boolean; work?: string[]; note?: string } = {}) =>
-    registerHandEdit(sandbox.db, dirs, { slide, file, minLongEdge: 1, ...more });
+    registerHandEdit(sandbox.db, dirs, { slide, file, processedDir: dirs.processedDir, minLongEdge: 1, allowMismatch: true, ...more });
   const copyRows = () => allRows<{ root_id: string; capture_id: string; how: string }>(sandbox.db, 'SELECT root_id, capture_id, how FROM import_copies ORDER BY root_id, capture_id');
 
   beforeEach(async () => {
@@ -153,13 +154,60 @@ describe('Phase 4: registered displays and stage-import', () => {
     assert.equal(r.counts.copied, 1);
   });
 
+  test('17. a hand edit must look made from the render: crops, tone and smaller exports pass; flipped, larger or other pictures need --allow-mismatch', async () => {
+    // A textured, asymmetric picture in place of the slide's render.
+    const picture = (variant: number) =>
+      sharp(
+        Buffer.from(
+          `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="300">
+            <rect width="400" height="300" fill="rgb(${30 + variant * 90},60,90)"/>
+            <circle cx="${variant ? 300 : 110}" cy="${variant ? 220 : 90}" r="60" fill="rgb(240,200,80)"/>
+            <rect x="${variant ? 40 : 220}" y="${variant ? 30 : 170}" width="140" height="90" fill="rgb(20,180,120)"/>
+            <polygon points="20,280 ${variant ? 390 : 160},200 ${variant ? 200 : 60},150" fill="rgb(250,250,250)"/>
+          </svg>`
+        )
+      );
+    const renderFile = path.join(dirs.processedDir, 'T001', 'DSC00001.jpg');
+    fs.writeFileSync(renderFile, await picture(0).jpeg().toBuffer());
+    const write = async (name: string, img: ReturnType<typeof sharp>) => {
+      const file = path.join(dirs.handEditsDir, 'T001', name);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, await img.jpeg().toBuffer());
+      return file;
+    };
+    const reg = (file: string, more: { allowMismatch?: boolean; replace?: boolean; note?: string } = {}) =>
+      registerHandEdit(sandbox.db, dirs, { slide: 'T001/DSC00001', file, processedDir: dirs.processedDir, minLongEdge: 1, replace: true, ...more });
+
+    const toned = await reg(await write('toned.jpg', sharp(renderFile).linear(1.2, -20)));
+    assert.ok(toned.comparison!.similarity > 0.95, `toned ${toned.comparison!.similarity}`);
+    assert.deepEqual(toned.comparison!.problems, []);
+    assert.equal((await reg(await write('cropped.jpg', sharp(renderFile).extract({ left: 40, top: 30, width: 320, height: 240 })))).comparison!.problems.length, 0);
+    assert.equal((await reg(await write('smaller.jpg', sharp(renderFile).resize(200)))).comparison!.problems.length, 0);
+
+    await assert.rejects(reg(await write('mirrored.jpg', sharp(renderFile).flop())), /doesn't match the render.*\n.*--allow-mismatch/s);
+    await assert.rejects(reg(await write('upside-down.jpg', sharp(renderFile).rotate(180))), /doesn't match the render/);
+    await assert.rejects(reg(await write('larger.jpg', sharp(renderFile).resize(600, 450))), /larger than the render \(400×300\)/);
+    await assert.rejects(reg(await write('other.jpg', picture(1))), /doesn't match the render/);
+    const refusedLog = allRows(sandbox.db, 'SELECT * FROM display_events').length;
+    assert.equal(refusedLog, 3); // only the three that passed
+
+    // Deliberate: registered, and the override is recorded in the note and the log.
+    const forced = await reg(path.join(dirs.handEditsDir, 'T001', 'mirrored.jpg'), { allowMismatch: true, note: 'flipped on purpose' });
+    assert.match(forced.registration.note!, /^flipped on purpose \[--allow-mismatch: 400×300 vs render 400×300, similarity -?\d\.\d\d\]$/);
+    const last = allRows<{ note: string }>(sandbox.db, 'SELECT note FROM display_events ORDER BY seq DESC LIMIT 1')[0]!;
+    assert.match(last.note, /--allow-mismatch/);
+
+    fs.rmSync(renderFile);
+    await assert.rejects(reg(path.join(dirs.handEditsDir, 'T001', 'toned.jpg')), /run process-render/);
+  });
+
   test('3. registration refuses a file outside the hand-edits folder, a non-JPEG, a small image, or a rotated one', async () => {
     const outside = await writeImage(path.join(base, 'elsewhere', 'x.jpg'));
     await assert.rejects(register('T001/DSC00001', outside), /must be inside/);
     const png = await writeImage(path.join(dirs.handEditsDir, 'x.jpg'), { format: 'png' });
     await assert.rejects(register('T001/DSC00001', png), /not a JPEG/);
     const small = await writeImage(path.join(dirs.handEditsDir, 'small.jpg'));
-    await assert.rejects(registerHandEdit(sandbox.db, dirs, { slide: 'T001/DSC00001', file: small }), /at least 1000 px/);
+    await assert.rejects(registerHandEdit(sandbox.db, dirs, { slide: 'T001/DSC00001', file: small, processedDir: dirs.processedDir }), /at least 1000 px/);
     const turned = await writeImage(path.join(dirs.handEditsDir, 'turned.jpg'), { orientation: 6 });
     await assert.rejects(register('T001/DSC00001', turned), /EXIF orientation 6/);
     const truncated = path.join(dirs.handEditsDir, 'cut.jpg');

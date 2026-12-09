@@ -116,6 +116,9 @@ Phase 4 (import into Tedography; never writes to the scans):
                        Register a hand edit (a JPEG inside handEditsDir, upright, at least 1000 px) as the
                        slide's display in every later manifest.  --work <path> (repeatable) records working
                        files (PSD, etc.); --note "<text>"; --replace replaces an existing registration.
+                       Refused unless it looks made from the slide's render: no larger than the render, and
+                       its picture matches (a tighter crop is fine). --allow-mismatch overrides, and the
+                       override goes into the note.
   display-unregister <batch/stem>
                        The slide goes back to its render. Logged.
   display-list         Read-only: every JPEG in handEditsDir, and every registered cleaned JPEG, as
@@ -171,6 +174,7 @@ async function main(): Promise<number> {
       'dry-run': { type: 'boolean' },
       work: { type: 'string', multiple: true },
       replace: { type: 'boolean' },
+      'allow-mismatch': { type: 'boolean' },
       help: { type: 'boolean', short: 'h' }
     }
   });
@@ -906,15 +910,30 @@ async function phase4Command(
   command: string,
   argument: string | undefined,
   argument2: string | undefined,
-  values: { note?: string; work?: string[]; replace?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string }
+  values: { note?: string; work?: string[]; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string }
 ): Promise<number> {
   const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
   try {
     switch (command) {
       case 'display-register': {
-        if (!argument || !argument2) throw new DisplayError('Usage: display-register <batch/stem> <file> [--work <path>]... [--note "..."] [--replace]');
-        const r = await registerHandEdit(db, folders, { slide: argument, file: argument2, work: values.work, note: values.note ?? null, replace: values.replace === true });
+        if (!argument || !argument2) throw new DisplayError('Usage: display-register <batch/stem> <file> [--work <path>]... [--note "..."] [--replace] [--allow-mismatch]');
+        const r = await registerHandEdit(db, folders, {
+          slide: argument,
+          file: argument2,
+          processedDir: config.processedDir,
+          work: values.work,
+          note: values.note ?? null,
+          replace: values.replace === true,
+          allowMismatch: values['allow-mismatch'] === true
+        });
         const g = r.registration;
+        const c = r.comparison;
+        if (c) {
+          process.stdout.write(
+            `${r.slide.name}: compared with its render (${c.renderWidth}×${c.renderHeight}): similarity ${c.similarity.toFixed(2)}` +
+              (c.problems.length ? `; registered despite:\n${c.problems.map((p) => `  - ${p}\n`).join('')}` : '\n')
+          );
+        }
         process.stdout.write(
           r.unchanged
             ? `${r.slide.name}: already registered with this file; nothing changed.\n`

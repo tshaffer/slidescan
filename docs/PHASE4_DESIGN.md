@@ -125,6 +125,15 @@ It also lists registered `cleaned` files from `Slides/Cleaned`, with the same st
 - **The manifest refuses a changed file.** If a registered file is missing, or its SHA differs from the one registered, that slide gets an error and is left out of the manifest. It never falls back to the render silently.
 - **`cleanup-run --force` refuses to overwrite a registered cleaned file.**
 - **`process-render` is unaffected:** it writes only to `Slides/Processed`. The registration, not the render, decides what the manifest uses.
+- **A hand edit must look made from the render** (added after the pilot). `display-register` refuses it if either check fails:
+  - **Size:** it's larger than the render in either direction.
+  - **Picture:** its grayscale doesn't match the render. The edit is slid across the render, so a tighter crop still matches, and a smaller export of the whole render is compared at the render's width. Below a similarity of 0.85 it's refused.
+
+  Calibrated on 40 renders:
+  - crops up to 25%, half-size exports and tone changes all scored at least 0.87;
+  - mirrored, upside-down and other slides had medians of 0.32, −0.02 and 0.11.
+
+  A near-symmetric picture can still pass flipped. `--allow-mismatch` registers it anyway and appends the override (sizes and similarity) to the note, which the log keeps.
 
 ## 3. Component 2: `stage-import`, the copy-and-manifest command
 
@@ -332,7 +341,7 @@ All eight steps passed. The pilot ran against an isolated Tedography: database `
 
 **Observations (not failures):**
 
-- **A hand edit can be the wrong picture.** The first DSC04579 file in Hand Edits was a watermarked Dust Magic trial of the uncropped, unoriented camera frame, yet it passed every registration check. Suggested guard: warn when the edit's aspect ratio differs noticeably from the render's.
+- **A hand edit can be the wrong picture.** The first DSC04579 file in Hand Edits was a watermarked Dust Magic trial of the uncropped, unoriented camera frame, yet it passed every registration check. An aspect-ratio check wouldn't have caught it: the camera frame (1.500) and the render (1.503) have nearly the same proportions. **Added after the pilot:** the size-and-picture check in "Guards" (§2) refuses it, since it's 6000×4000 against the render's 4751×3160, with a similarity of 0.22. Ted's real edit scores 1.00.
 - **Edit Queue exports the ARW, not the display.** Editing a slide that way starts from the uncropped camera frame, without SlideScan's crop, orientation or color. For slides, hand-cleaning the processed render and registering it (step 5) is the better route. The Edit Queue suits a deliberately different version.
 - **The edited photo from step 7 has no scanner role or capture ID.** Its date stayed unknown anyway, because Tedography checks the source photo.
 - **The dialog needs an absolute manifest path** (no `~`), and its album list shows only existing albums, so create albums first.

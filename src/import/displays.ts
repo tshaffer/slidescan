@@ -151,6 +151,101 @@ export async function checkDisplayImage(file: string, minLongEdge = MIN_LONG_EDG
   return { sha256: createHash('sha256').update(buf).digest('hex'), bytes: buf.length, width, height };
 }
 
+/** Below this, a hand edit doesn't look enough like its slide's render to register without --allow-mismatch. */
+export const MIN_SIMILARITY = 0.85;
+const COMPARE_WIDTH = 160;
+
+export interface RenderComparison {
+  renderWidth: number;
+  renderHeight: number;
+  /** Best correlation of the edit's grayscale with the render's, -1 to 1 (1 = same picture). */
+  similarity: number;
+  /** Why the edit doesn't look like it was made from the render; empty when it passes. */
+  problems: string[];
+}
+
+async function grey(input: Buffer | string, width: number, height: number): Promise<Float64Array> {
+  const raw = await sharp(input).resize(width, height, { fit: 'fill' }).greyscale().raw().toBuffer();
+  return Float64Array.from(raw);
+}
+
+/** Highest correlation of `e` (ew×eh) with any same-sized window of `r` (rw×rh). */
+function bestCorrelation(r: Float64Array, rw: number, rh: number, e: Float64Array, ew: number, eh: number): number {
+  const n = ew * eh;
+  let me = 0;
+  for (const v of e) me += v;
+  me /= n;
+  let se = 0;
+  const ec = new Float64Array(n);
+  for (let i = 0; i < n; i++) {
+    ec[i] = e[i]! - me;
+    se += ec[i]! * ec[i]!;
+  }
+  let best = -1;
+  for (let oy = 0; oy + eh <= rh; oy++) {
+    for (let ox = 0; ox + ew <= rw; ox++) {
+      let mr = 0;
+      for (let y = 0; y < eh; y++) for (let x = 0; x < ew; x++) mr += r[(oy + y) * rw + ox + x]!;
+      mr /= n;
+      let s = 0;
+      let sr = 0;
+      for (let y = 0; y < eh; y++) {
+        for (let x = 0; x < ew; x++) {
+          const a = r[(oy + y) * rw + ox + x]! - mr;
+          s += a * ec[y * ew + x]!;
+          sr += a * a;
+        }
+      }
+      const c = sr > 0 && se > 0 ? s / Math.sqrt(sr * se) : 0;
+      if (c > best) best = c;
+    }
+  }
+  return best;
+}
+
+/**
+ * Checks that a hand edit was made from the slide's render: no larger than the render in
+ * either direction, and its picture matches the render, allowing a tighter crop (searched
+ * at the render's scale) or a smaller export of the whole render. Catches an edit made from
+ * the uncropped camera frame, one that's upside down or mirrored, and a different slide.
+ * Tone and dust changes pass. A near-symmetric picture can still pass when flipped.
+ */
+export async function compareWithRender(renderFile: string, edit: Buffer, editWidth: number, editHeight: number): Promise<RenderComparison> {
+  let meta: Awaited<ReturnType<ReturnType<typeof sharp>["metadata"]>>;
+  try {
+    meta = await sharp(renderFile).metadata();
+  } catch {
+    throw new DisplayError(`the slide's render is missing or unreadable (${renderFile}); run process-render first`);
+  }
+  const renderWidth = meta.width ?? 0;
+  const renderHeight = meta.height ?? 0;
+  const problems: string[] = [];
+  if (editWidth > renderWidth || editHeight > renderHeight) {
+    problems.push(`it's ${editWidth}×${editHeight}, larger than the render (${renderWidth}×${renderHeight}), so it wasn't made from the render`);
+  }
+  const rw = COMPARE_WIDTH;
+  const rh = Math.max(1, Math.round((renderHeight * rw) / renderWidth));
+  const r = await grey(renderFile, rw, rh);
+  let similarity = -1;
+  // At the render's scale (a crop of the render), and scaled to the render's width (a smaller export).
+  for (const scale of new Set([rw / renderWidth, rw / editWidth])) {
+    const ew = Math.round(editWidth * scale);
+    const eh = Math.round(editHeight * scale);
+    if (ew > rw || eh > rh || ew < 8 || eh < 8) continue;
+    similarity = Math.max(similarity, bestCorrelation(r, rw, rh, await grey(edit, ew, eh), ew, eh));
+  }
+  if (similarity === -1) {
+    // Larger than the render: compare the whole edit shrunk to fit, to report how far off it is.
+    const ew = Math.min(rw, Math.round((editWidth * rh) / editHeight));
+    const eh = Math.min(rh, Math.round((editHeight * rw) / editWidth));
+    similarity = bestCorrelation(r, rw, rh, await grey(edit, ew, eh), ew, eh);
+  }
+  if (similarity < MIN_SIMILARITY) {
+    problems.push(`its picture doesn't match the render (similarity ${similarity.toFixed(2)}, needs ${MIN_SIMILARITY}): upside down, mirrored, uncropped, or a different slide?`);
+  }
+  return { renderWidth, renderHeight, similarity, problems };
+}
+
 function realInside(file: string, folder: string): boolean {
   try {
     return isInside(fs.realpathSync(file), fs.realpathSync(folder));
@@ -193,13 +288,28 @@ export interface RegisterResult {
   registration: Registration;
   replaced: Registration | null;
   unchanged: boolean;
+  /** How the edit compares with the slide's render. */
+  comparison?: RenderComparison;
 }
 
-/** Registers a hand edit (a JPEG inside the hand-edits folder) as a slide's display. */
+/**
+ * Registers a hand edit (a JPEG inside the hand-edits folder) as a slide's display. It must
+ * look like it was made from the slide's render (compareWithRender); allowMismatch registers
+ * it anyway and records the override in the note, which goes into the log.
+ */
 export async function registerHandEdit(
   db: Db,
   folders: DisplayFolders,
-  options: { slide: string; file: string; work?: string[]; note?: string | null; replace?: boolean; minLongEdge?: number }
+  options: {
+    slide: string;
+    file: string;
+    processedDir: string;
+    work?: string[];
+    note?: string | null;
+    replace?: boolean;
+    allowMismatch?: boolean;
+    minLongEdge?: number;
+  }
 ): Promise<RegisterResult> {
   const slide = findSlide(db, options.slide);
   const file = path.resolve(options.file);
@@ -209,7 +319,22 @@ export async function registerHandEdit(
   const image = await checkDisplayImage(file, options.minLongEdge);
   const work = (options.work ?? []).map((w) => path.resolve(w));
   for (const w of work) if (!fs.existsSync(w)) throw new DisplayError(`working file not found: ${w}`);
-  return register(db, slide, { kind: 'hand', path: path.relative(folders.handEditsDir, file), ...image, note: options.note ?? null, work }, options.replace === true);
+  const render = oneRow<{ output_path: string }>(db, 'SELECT output_path FROM processed_outputs WHERE capture_id = ?', slide.captureId)!;
+  const comparison = await compareWithRender(path.join(options.processedDir, render.output_path), fs.readFileSync(file), image.width, image.height);
+  let note = options.note ?? null;
+  if (comparison.problems.length > 0) {
+    if (!options.allowMismatch) {
+      throw new DisplayError(
+        `${path.basename(file)} doesn't look like it was made from ${slide.name}'s render:\n` +
+          comparison.problems.map((p) => `  - ${p}\n`).join('') +
+          `Make the edit from the render (${render.output_path} in the processed folder), or, if the difference is deliberate, run again with --allow-mismatch.`
+      );
+    }
+    const override = `[--allow-mismatch: ${image.width}×${image.height} vs render ${comparison.renderWidth}×${comparison.renderHeight}, similarity ${comparison.similarity.toFixed(2)}]`;
+    note = note ? `${note} ${override}` : override;
+  }
+  const result = register(db, slide, { kind: 'hand', path: path.relative(folders.handEditsDir, file), ...image, note, work }, options.replace === true);
+  return { ...result, comparison };
 }
 
 function register(db: Db, slide: Slide, next: Omit<Registration, 'captureId' | 'registeredAt'>, replace: boolean): RegisterResult {

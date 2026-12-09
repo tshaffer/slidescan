@@ -26,7 +26,7 @@
 - the restore command and what a restore does and doesn't bring back;
 - where Tedography's Trash really is;
 - what the Edit Queue round trip gives a slide;
-- checking the shape of a hand edit, since SlideScan doesn't yet.
+- `display-register` now refuses a hand edit that doesn't look made from the slide's render (added after the pilot).
 
 > **Status:** Phase 4 is implemented, and the isolated pilot passed on December 8, 2026. Production setup (§2) still waits for your review of the pilot report and your OK. Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan explicitly excludes implementing XMP sidecars, historical dating, and new Tedography features.
 
@@ -151,7 +151,13 @@ Choose this for serious tonal recovery (especially clipped JPEG highlights), loc
 5. **Export a full-resolution, upright JPEG** into `/Volumes/ShMedia/Tedography/Slides/Hand Edits/`, in a subfolder named for the batch, e.g. `Slides/Hand Edits/TBatch-2/DSC04579.jpg`.
    - The name is for your convenience; registration names the slide separately.
    - **Each new version gets a new name** (`DSC04579_v2.jpg`, `_v3`, …). **Never save over a JPEG that's already registered:** its hash is recorded, so an overwritten file makes that slide an error, and it's left out of the next manifest. The image must fully decode, have its long side at least **1,000 pixels**, and have EXIF Orientation **1** (or no orientation tag). Use a sensible color profile such as sRGB for the JPEG. *Do not confuse this finished display JPEG with the original camera JPEG.*
-   - **Check the shape yourself.** The finished JPEG should have the same proportions as SlideScan's render: upright and cropped. SlideScan doesn't yet compare them. In the pilot, a Dust Magic trial output of the whole uncropped camera frame, with a watermark, would have passed every check. A trial-version export is never a finished display.
+   - **It must look made from SlideScan's render.** `display-register` compares it with the slide's render and refuses it if either check fails:
+     - it's larger than the render in either direction (a sign it came from the uncropped camera frame);
+     - its picture doesn't match: upside down, mirrored, uncropped, or a different slide.
+
+     Dust and tone fixes, a tighter crop, or a smaller export all pass. In the pilot, a Dust Magic trial output of the uncropped camera frame was refused this way.
+   - **When the difference is deliberate,** for example a RAW edit (Workflow A) with a different crop, Claude adds `--allow-mismatch`. The override is recorded in the registration's note.
+   - **Still look at it yourself:** the check doesn't see watermarks, and a near-symmetric picture can pass even when flipped. A trial-version export is never a finished display.
 6. Have Claude/SlideScan run **`display-register`** for that capture, recording the hand-edited JPEG's file path and SHA-256, plus the working files with `--work`: the PSD, the working ARW copy and its `.xmp`.
    - `--work` takes **file paths** only, one per `--work`. Name a Lightroom catalog in `--note` instead.
    - With no working files, leave `--work` out. If a previous replacement is already registered, intentional replacement requires `--replace`.
