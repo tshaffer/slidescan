@@ -237,13 +237,18 @@ Choose this for serious tonal recovery (especially clipped JPEG highlights), loc
 
 Choose this when the JPEG already contains enough usable detail and the job is mainly **dust removal, scratch/pitting repair, minor color/tone adjustments, or Photoshop retouching**. It avoids redeveloping the RAW and re-creating SlideScan's crop and orientation.
 
-1. Start from the **SlideScan processed JPEG** (already rotated, straightened, and cropped), a SlideScan cleaned candidate, or a **copy** of Tedography's current display. **Never edit the camera JPEG inside `Slides/Scans`.**
-2. Open a working copy in Photoshop, Dust Magic, or another JPEG-capable editor.
-   - For complex work, keep the working file as a **PSD or TIFF**, not a JPEG. Every JPEG save recompresses the image a little.
-   - Export the final JPEG once, at the end.
-3. Finish the restoration and save or export the **new upright JPEG** under `Slides/Hand Edits`, using a new name for each version (see Workflow A, step 5).
-   - Don't overwrite the SlideScan render in `Slides/Processed`.
-   - Don't overwrite an already-registered replacement file.
+No file needs copying first: you open SlideScan's JPEG and immediately save your working file under a new name in `Slides/Hand Edits`.
+
+1. **Open the starting JPEG** in Photoshop or another JPEG-capable editor:
+   - usually SlideScan's render, `Slides/Processed/<batch>/<stem>.jpg` (already upright, straightened and cropped), e.g. `Slides/Processed/T001/DSC02587.jpg`;
+   - or, if there is one, SlideScan's automatic cleanup, `Slides/Cleaned/<batch>/<stem>.jpg`, when it's a better start.
+
+   **Never open the camera JPEG in `Slides/Scans`:** it's the uncropped camera frame, and `display-register` would refuse the result. Tedography's display copy in `Slides/Library/<batch>/.tedography-display/` is the same picture as the render, so you don't need it.
+2. **Before changing anything, Save As your working file** into `Slides/Hand Edits/<batch>/`, e.g. `Slides/Hand Edits/T001/DSC02587.psd`.
+   - Use **PSD** (or TIFF), not JPEG. Every JPEG save recompresses the image a little, and a layered PSD can be revised later.
+   - Saving under a new name in `Hand Edits` leaves the file you opened untouched. **Never save back over a file in `Processed` or `Cleaned`:** they're SlideScan's outputs, and SlideScan can make them again over your work.
+   - A tool that only writes JPEGs (Dust Magic, for example) should save its output into `Slides/Hand Edits/<batch>/` under a new name. Treat that as an intermediate step, not the finished display.
+3. **Finish the restoration, then export the final JPEG once**, full resolution and upright, into the same folder, e.g. `Slides/Hand Edits/T001/DSC02587.jpg`. Workflow A, step 5's rules apply: a new name for each version (`_v2`, `_v3`, …), never over an already-registered file, long side at least 1,000 pixels, EXIF Orientation 1, sRGB.
 4. Register the new JPEG with SlideScan using **`display-register`**; record any PSD/work files. If it supersedes another registered hand edit, use the intentional replacement process.
 5. Rebuild the manifest with `stage-import --only` for the slides you replaced. Then in Tedography:
    1. **Check:** only those slides show **Display changed**.
@@ -413,7 +418,7 @@ Edit from **RAW or JPEG**, save a finished JPEG in `Slides/Hand Edits`, register
 Start from the **ARW in Lightroom or Camera Raw**, adjust locally as needed, export a finished JPEG, then replace the display.
 
 **I mainly want to remove dust or scratches.**  
-Usually start from the **already-cropped processed JPEG**, edit a copy, and register the finished JPEG. Use RAW first only if you also need RAW-only tonal recovery.
+Usually start from the **already-cropped processed JPEG**, save it as a PSD in `Slides/Hand Edits`, edit that, and register the finished JPEG. Use RAW first only if you also need RAW-only tonal recovery.
 
 **I want an additional creative version, not to replace the normal display.**  
 Use the **Tedography Edit Queue** and its canonical external-editing instructions.
