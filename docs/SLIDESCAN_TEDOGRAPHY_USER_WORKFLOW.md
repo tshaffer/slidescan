@@ -181,6 +181,8 @@ There are **two fundamentally different outcomes**, regardless of whether you wo
 
 ## 4. Workflow A — edit from the RAW, then replace the existing display
 
+**Step-by-step versions, from the first complete run (T001/DSC02587):** [SlideScan_RAW_Editing_and_Tedography_Display_Replacement.md](SlideScan_RAW_Editing_and_Tedography_Display_Replacement.md) for the editing procedure, and [RAW_RESTORATION_RUNBOOK.md](RAW_RESTORATION_RUNBOOK.md) for the commands, checks and rehearsal.
+
 Choose this for serious tonal recovery (especially clipped JPEG highlights), local Lightroom/Camera Raw masks, or substantial retouching when you want the improved result to become **the existing slide's normal image**.
 
 1. **Get a ready-to-edit RAW/XMP pair.** Find the slide in Tedography or SlideScan (e.g. `TBatch-2/DSC04579`), then run, in the SlideScan folder:
