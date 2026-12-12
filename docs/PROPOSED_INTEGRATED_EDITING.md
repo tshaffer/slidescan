@@ -2,6 +2,8 @@
 
 > **Status: proposal, not built.** This describes what editing a slide would look like once Tedography can call SlideScan directly. Today's procedure is in [SLIDESCAN_TEDOGRAPHY_USER_WORKFLOW.md](SLIDESCAN_TEDOGRAPHY_USER_WORKFLOW.md) §4–5 and [RAW_RESTORATION_RUNBOOK.md](RAW_RESTORATION_RUNBOOK.md). Nothing here works yet.
 >
+> **Built so far (December 12, 2026):** Phase 1, steps 1 and 2. In SlideScan: `display-update`, `display-register` keeping recorded working files, and `raw-edit --json`. In Tedography's API: `/api/slidescan` (status, slide info and checks, Edit RAW, Continue Photoshop Edit, Edit Render, replace with read-back, Retry import), tested with a stand-in SlideScan and smoke-tested against the real one on a database copy. Step 3, the web interface, isn't built.
+>
 > **Revised December 12, 2026** after ChatGPT's review: recovery from a failed import, explicit confirmation of the chosen JPEG, keeping earlier working-file references, separate actions for the PSD and the RAW, safeguards, tests, and a transition plan.
 
 ## What changes

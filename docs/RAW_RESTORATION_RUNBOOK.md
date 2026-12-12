@@ -190,7 +190,16 @@ Expect your edit, named `<stem>__<first 12 of its SHA-256>.jpg` (DSC02587: `DSC0
 
 1. Reopen `$H/work/$STEM.ARW` in Camera Raw, which resumes from its `.xmp`, or reopen the PSD.
 2. Export a **new** JPEG with a new name (e.g. `…-v2.jpg`).
-3. Repeat steps 3–7, adding **`--replace`** to the step 4 command.
+3. Repeat steps 3–7, adding **`--replace`** to the step 4 command. Since December 12, `display-register` keeps the working files already recorded, so the revision's command needs only new files in `--work` (and `--remove-work` to drop one).
+
+**Shorter, since December 12: `display-update`** does the checks (step 3), the backup, registration (step 4) and narrow staging (step 5) in one command, keeping the recorded working files and adding new ones it finds:
+
+```bash
+cd ~/src/slidescan && pnpm inventory display-update $B/$STEM --check
+cd ~/src/slidescan && pnpm inventory display-update $B/$STEM "$H/<new JPEG>" --expect-sha <SHA-256 from the check> --note "<what this version changed>"
+```
+
+`--check` writes nothing and is also the rehearsal; for extra safety, run both on a `VACUUM INTO` copy first with `--db` and `--reports`, as in step 3b. It was rehearsed this way on DSC02587's revision 2: same five working files, and a manifest identical to the one made by hand.
 
 ## Risks and rules, in one place
 

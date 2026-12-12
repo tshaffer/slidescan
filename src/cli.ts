@@ -34,6 +34,7 @@ import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregiste
 import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup } from './import/stage.js';
 import { importStatus, readTedographyAssets, statusSummary, StatusError, writeStatusReport } from './import/status.js';
 import { prepareRawEdits, RawEditError, rawEditSummary } from './rawEdit/prepare.js';
+import { displayUpdate, displayUpdateText, type DisplayUpdateResult } from './import/displayUpdate.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -117,10 +118,25 @@ Phase 4 (import into Tedography; never writes to the scans):
   display-register <batch/stem> <file>
                        Register a hand edit (a JPEG inside handEditsDir, upright, at least 1000 px) as the
                        slide's display in every later manifest.  --work <path> (repeatable) records working
-                       files (PSD, etc.); --note "<text>"; --replace replaces an existing registration.
+                       files (PSD, etc.); a slide's recorded working files are kept when it's registered
+                       again, and only --remove-work <path> (repeatable) drops one. --note "<text>";
+                       --replace replaces an existing registration.
                        Refused unless it looks made from the slide's render: no larger than the render, and
                        its picture matches (a tighter crop is fine). --allow-mismatch overrides, and the
                        override goes into the note.
+  display-update <batch/stem> [jpg]
+                       From a finished hand edit to a one-slide manifest in one step. Lists the slide's JPEGs
+                       in its hand-edits folder and work/ (newest first, a suggestion only), runs every check
+                       (decodes, size, upright, sRGB, matches the render) and reports each, keeps the recorded
+                       working files and adds newly found ones (PSD, TIFF, ARW, XMP starting with the stem),
+                       then backs up the database, registers the JPEG (replacing the previous display) and
+                       stages just this slide into importRoot. Writes nothing unless every check passes.
+                       Running it again with the same JPEG re-stages it (to retry an import).
+                       --check: checks only, nothing written (the JPEG may be left out: uses the newest).
+                       --note "<text>" (required when replacing a different JPEG); --allow-mismatch (only
+                       for the render match, and needs --note); --work / --skip-work / --remove-work <path>
+                       (repeatable); --expect-sha <sha256>: refuse if the JPEG changed since it was checked;
+                       --json; --root-id / --dest override importRootId / importRoot.
   display-unregister <batch/stem>
                        The slide goes back to its render. Logged.
   display-list         Read-only: every JPEG in handEditsDir, and every registered cleaned JPEG, as
@@ -146,7 +162,7 @@ Phase 4 (import into Tedography; never writes to the scans):
                        Raw sidecar beside it that opens it turned, mirrored, straightened and cropped as
                        SlideScan rendered it (no tone settings). An existing sidecar is never replaced unless
                        it's SlideScan's own, unedited.  --dest <folder> puts the pairs there instead;
-                       --dry-run. Never in or around Slides/Scans, an import root, Processed or Cleaned.
+                       --dry-run; --json. Never in or around Slides/Scans, an import root, Processed or Cleaned.
 
 Options:
   --root <path>        Source root (default: sourceRoot in slidescan.config.json)
@@ -188,6 +204,11 @@ async function main(): Promise<number> {
       restore: { type: 'string' },
       'dry-run': { type: 'boolean' },
       work: { type: 'string', multiple: true },
+      'remove-work': { type: 'string', multiple: true },
+      'skip-work': { type: 'string', multiple: true },
+      check: { type: 'boolean' },
+      json: { type: 'boolean' },
+      'expect-sha': { type: 'string' },
       replace: { type: 'boolean' },
       'allow-mismatch': { type: 'boolean' },
       'tedography-env': { type: 'string' },
@@ -264,6 +285,7 @@ async function main(): Promise<number> {
       case 'contact-sheet':
         return await contactSheetCommand(db, config, Number(values.count ?? 140));
       case 'display-register':
+      case 'display-update':
       case 'display-unregister':
       case 'display-list':
       case 'cleanup-accept':
@@ -939,7 +961,7 @@ function list(v: string | undefined): string[] {
   return (v ?? '').split(',').map((x) => x.trim()).filter(Boolean);
 }
 
-async function rawEditCommand(db: Db, config: ReturnType<typeof loadConfig>, slides: string[], values: { dest?: string; 'dry-run'?: boolean }): Promise<number> {
+async function rawEditCommand(db: Db, config: ReturnType<typeof loadConfig>, slides: string[], values: { dest?: string; 'dry-run'?: boolean; json?: boolean }): Promise<number> {
   if (!slides.length) {
     process.stderr.write('Usage: raw-edit <batch/stem>... [--dest <folder>] [--dry-run]\n');
     return 1;
@@ -954,11 +976,12 @@ async function rawEditCommand(db: Db, config: ReturnType<typeof loadConfig>, sli
       dest: values.dest ? path.resolve(expandHome(values.dest)) : undefined,
       dryRun: values['dry-run'] === true
     });
-    process.stdout.write(`${rawEditSummary(lines, values['dry-run'] === true)}\n`);
+    process.stdout.write(values.json ? `${JSON.stringify({ ok: lines.every((l) => l.ok), slides: lines }, null, 2)}\n` : `${rawEditSummary(lines, values['dry-run'] === true)}\n`);
     return lines.some((l) => !l.ok) ? 2 : 0;
   } catch (error) {
     if (error instanceof RawEditError) {
-      process.stderr.write(`${error.message}\n`);
+      if (values.json) process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+      else process.stderr.write(`${error.message}\n`);
       return 1;
     }
     throw error;
@@ -971,18 +994,19 @@ async function phase4Command(
   command: string,
   argument: string | undefined,
   argument2: string | undefined,
-  values: { note?: string; work?: string[]; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
+  values: { note?: string; work?: string[]; 'remove-work'?: string[]; 'skip-work'?: string[]; check?: boolean; json?: boolean; 'expect-sha'?: string; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
 ): Promise<number> {
   const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
   try {
     switch (command) {
       case 'display-register': {
-        if (!argument || !argument2) throw new DisplayError('Usage: display-register <batch/stem> <file> [--work <path>]... [--note "..."] [--replace] [--allow-mismatch]');
+        if (!argument || !argument2) throw new DisplayError('Usage: display-register <batch/stem> <file> [--work <path>]... [--remove-work <path>]... [--note "..."] [--replace] [--allow-mismatch]');
         const r = await registerHandEdit(db, folders, {
           slide: argument,
           file: argument2,
           processedDir: config.processedDir,
           work: values.work,
+          removeWork: values['remove-work'],
           note: values.note ?? null,
           replace: values.replace === true,
           allowMismatch: values['allow-mismatch'] === true
@@ -1004,6 +1028,39 @@ async function phase4Command(
                 `  Next: stage-import, then import with "Replace changed displays" if it's already in Tedography.\n`
         );
         return 0;
+      }
+      case 'display-update': {
+        if (!argument) throw new DisplayError('Usage: display-update <batch/stem> [jpg] [--check] [--note "..."] [--work|--skip-work|--remove-work <path>]... [--allow-mismatch] [--expect-sha <sha256>] [--json]');
+        let r: DisplayUpdateResult;
+        try {
+          r = await displayUpdate(db, {
+            sourceRoot: config.sourceRoot,
+            processedDir: config.processedDir,
+            cleanedDir: config.cleanedDir,
+            handEditsDir: config.handEditsDir,
+            reportsDir: config.reportsDir,
+            dbPath: config.dbPath,
+            rootId: values['root-id'] ?? config.importRootId,
+            rootPath: path.resolve(values.dest ?? config.importRoot),
+            slide: argument,
+            file: argument2,
+            expectSha: values['expect-sha'],
+            work: values.work,
+            skipWork: values['skip-work'],
+            removeWork: values['remove-work'],
+            note: values.note ?? null,
+            allowMismatch: values['allow-mismatch'] === true,
+            check: values.check === true
+          });
+        } catch (error) {
+          if (values.json && (error instanceof DisplayError || error instanceof StageError)) {
+            process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+            return 1;
+          }
+          throw error;
+        }
+        process.stdout.write(values.json ? `${JSON.stringify(r, null, 2)}\n` : displayUpdateText(r));
+        return r.ok ? 0 : r.registered ? 2 : 1;
       }
       case 'display-unregister': {
         if (!argument) throw new DisplayError('Usage: display-unregister <batch/stem>');

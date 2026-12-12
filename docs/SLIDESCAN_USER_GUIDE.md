@@ -268,6 +268,7 @@ Run these from `~/src/slidescan` as `pnpm inventory <command>`. Claude normally 
 | `cull-report` | Every slide's cull state, to `<reports>/cull/` |
 | `stage-import` | Stage from the command line: `--group`, `--batch`, `--only`, `--restore`, `--dry-run` |
 | `import-status` | What's imported, staged, trashed or not staged |
+| `display-update <batch/stem> [jpg]` | Check a finished hand edit (`--check`), then register it and stage just that slide in one step (editing workflow) |
 | `display-register` / `display-list` | Register or list hand-edited displays (editing workflow) |
 | `raw-edit <batch/stem>` | Make a working ARW with a Camera Raw sidecar for hand editing (editing workflow) |
 | `tone-sheet`, `cleanup-run`, `cleanup-accept` | Tone and speck-cleanup help for Pending slides |

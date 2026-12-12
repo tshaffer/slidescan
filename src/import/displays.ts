@@ -296,6 +296,10 @@ export interface RegisterResult {
  * Registers a hand edit (a JPEG inside the hand-edits folder) as a slide's display. It must
  * look like it was made from the slide's render (compareWithRender); allowMismatch registers
  * it anyway and records the override in the note, which goes into the log.
+ *
+ * Working files accumulate: when the slide already has a registered hand edit, its working
+ * files are kept, and `work` adds to them. One leaves the record only when named in
+ * `removeWork` (a revision must never silently lose its PSD or sidecar).
  */
 export async function registerHandEdit(
   db: Db,
@@ -305,6 +309,8 @@ export async function registerHandEdit(
     file: string;
     processedDir: string;
     work?: string[];
+    /** Previously recorded working files to drop from the record. */
+    removeWork?: string[];
     note?: string | null;
     replace?: boolean;
     allowMismatch?: boolean;
@@ -317,8 +323,13 @@ export async function registerHandEdit(
     throw new DisplayError(`${file}: hand edits must be inside ${folders.handEditsDir}, where they're kept permanently`);
   }
   const image = await checkDisplayImage(file, options.minLongEdge);
-  const work = (options.work ?? []).map((w) => path.resolve(w));
-  for (const w of work) if (!fs.existsSync(w)) throw new DisplayError(`working file not found: ${w}`);
+  const added = (options.work ?? []).map((w) => path.resolve(w));
+  for (const w of added) if (!fs.existsSync(w)) throw new DisplayError(`working file not found: ${w}`);
+  const prev = getRegistration(db, slide.captureId);
+  const recorded = prev?.kind === 'hand' ? prev.work : [];
+  const removing = new Set((options.removeWork ?? []).map((w) => path.resolve(w)));
+  for (const w of removing) if (!recorded.includes(w)) throw new DisplayError(`not a recorded working file of ${slide.name}: ${w}`);
+  const work = [...new Set([...recorded.filter((w) => !removing.has(w)), ...added])];
   const render = oneRow<{ output_path: string }>(db, 'SELECT output_path FROM processed_outputs WHERE capture_id = ?', slide.captureId)!;
   const comparison = await compareWithRender(path.join(options.processedDir, render.output_path), fs.readFileSync(file), image.width, image.height);
   let note = options.note ?? null;
