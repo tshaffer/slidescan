@@ -95,8 +95,70 @@ Planned as **Display History…** on the slide: every registered version, with t
 - In Workflow B, the first Save As.
 - Looking at the result.
 
+## What Tedography tells you next
+
+Every action that runs a SlideScan step ends with a short **Next steps** message: what just happened, then numbered steps with this slide's real names and folders filled in. The message stays until you close it, with **Copy** (for the folder path) and **Help** (the full steps). When a step fails, the message says what went wrong and what to do about it, instead of a bare error.
+
+### After Edit RAW in Camera Raw
+
+> **Opened DSC02587.ARW in Photoshop 2027 (Camera Raw).** It's your working copy in `Hand Edits/T001/work/`, upright and cropped as SlideScan rendered it. *(First time: "SlideScan made a working copy of the ARW." Later: "Your earlier Camera Raw settings are kept.")*
+>
+> 1. Edit in Camera Raw, then click **Open** to continue in Photoshop.
+> 2. Save your PSD (and any TIFFs) in `Hand Edits/T001/`, names starting with `DSC02587`.
+> 3. Export the finished JPEG into the same folder: full size, sRGB, **a new name** (e.g. `DSC02587-…-v3.jpg`).
+> 4. Come back to this photo and choose **Use Finished Edit as Display…**.
+
+If it showed the file in Finder instead: "**Photoshop isn't set up** (`TEDOGRAPHY_PHOTOSHOP_APP` is missing, or that app isn't there). The working ARW is selected in Finder: open it in Photoshop yourself, then follow the same steps."
+
+### After Edit Render in Photoshop
+
+> **Opened SlideScan's render of T001/DSC02587 in Photoshop 2027.**
+>
+> 1. **Before changing anything, File → Save As** a PSD in `Hand Edits/T001/`, e.g. `DSC02587.psd`. Never save over the render.
+> 2–3. Edit, then export the finished JPEG as above.
+> 4. Choose **Use Finished Edit as Display…**.
+
+### After Prepare RAW for Lightroom
+
+> **The working ARW is ready:** `Hand Edits/T001/work/DSC02587.ARW`, with its sidecar.
+>
+> 1. In Lightroom, right-click **Hand Edits** in the Folders panel → **Synchronize Folder**.
+> 2. Edit in Develop (⌘E for Photoshop retouching).
+> 3. **Metadata → Save Metadata to File** (⌘S).
+> 4. Export with your "SlideScan Display" preset.
+> 5. Choose **Use Finished Edit as Display…**.
+
+### In the Use Finished Edit as Display… dialog
+
+Each failed check says what to do, for example:
+
+- *No JPEG found:* "No JPEG starting with `DSC02587` in `Hand Edits/T001/` or `work/`. Export one there, or **Choose another…**."
+- *Larger than the render:* "This looks exported from the whole camera frame. Export from your working file instead."
+- *Doesn't match the render:* "It may be upside down, mirrored or a different slide. If the difference is deliberate, tick **Allow mismatch**."
+- *Not sRGB or not upright:* "Export again with Color Space sRGB" / "…without a rotation tag."
+- *Already registered:* "This JPEG is already the display. To change it, export a new version under a new name."
+- *Sidecar older than the JPEG (Lightroom):* "Your Lightroom edits may not be saved in the `.xmp`. In Lightroom, press ⌘S, then **Check again**."
+
+### After Replace
+
+> **DSC02587's display is replaced** with `DSC02587-…-v3.jpg`. The previous display is in `Slides/Library/Trash/T001/.tedography-display/`; SlideScan keeps it in the slide's history.
+>
+> - Look at the photo now to check it.
+> - **To revise later:** choose **Edit RAW in Camera Raw** again (your settings are kept), or open your PSD, then export a new version.
+> - **To go back:** **Display History…**.
+
+### When SlideScan can't run
+
+- *Drive not connected:* "`/Volumes/ShMedia` isn't available. Connect the drive and try again."
+- *SlideScan not found:* "`TEDOGRAPHY_SLIDESCAN_DIR` isn't set, or isn't a SlideScan folder."
+- *A step failed:* SlideScan's own message, plus "Nothing was changed" when that's true. `display-update` writes nothing until every check passes.
+
+### A reminder that stays on the photo
+
+Until a finished edit is used, the Inspector shows an **Edit in progress** line on the slide: "Working files in `Hand Edits/T001/`; newest JPEG `DSC02587-…-v3.jpg` (not yet the display) → **Use Finished Edit as Display…**". It appears when the folder has a JPEG for the slide newer than its registered display, so an edit you set aside isn't forgotten.
+
 ## The pieces to build, in order
 
 1. **SlideScan:** `display-update <batch/stem> [jpg]` with `--check` (all checks, nothing written), `--json`, automatic JPEG and working-file discovery (in `Hand Edits/<batch>/` and its `work/`), a warning when the `.xmp` is older than the JPEG, and an automatic database backup. Useful on its own from the command line.
 2. **Tedography API:** an optional SlideScan bridge that runs those commands (`TEDOGRAPHY_SLIDESCAN_DIR`); opening files in the configured Photoshop (`TEDOGRAPHY_PHOTOSHOP_APP`, checked at startup) or revealing them in Finder; and a single-photo supplied-display import with replacement on.
-3. **Tedography web:** the actions and the dialog above.
+3. **Tedography web:** the actions and the dialog above, the **Next steps** messages, and the **Edit in progress** reminder. SlideScan's `--json` output gives each step's facts (paths, first time or not, check results), and Tedography turns them into the messages.
