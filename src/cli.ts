@@ -34,7 +34,7 @@ import { acceptCleanups, DisplayError, listDisplays, registerHandEdit, unregiste
 import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup } from './import/stage.js';
 import { importStatus, readTedographyAssets, statusSummary, StatusError, writeStatusReport } from './import/status.js';
 import { prepareRawEdits, RawEditError, rawEditSummary } from './rawEdit/prepare.js';
-import { displayUpdate, displayUpdateText, type DisplayUpdateResult } from './import/displayUpdate.js';
+import { dismissPending, displayUpdate, displayUpdateText, type DismissPendingResult, type DisplayUpdateResult } from './import/displayUpdate.js';
 import { displayHistory, displayHistoryText, displayRestage, displayRestore, displayRestoreText, type DisplayHistory, type DisplayRestoreResult } from './import/displayHistory.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
@@ -149,6 +149,9 @@ Phase 4 (import into Tedography; never writes to the scans):
   display-restage <batch/stem>
                        Stages just this slide with the display it has now, changing no registration (to
                        retry an import that didn't finish). --json
+  display-dismiss-pending <batch/stem>
+                       "Edit in progress" was a false alarm: records the slide's files changed so far (or
+                       up to --through <ISO time>) as no edit. A file changed after that shows again. --json
   display-unregister <batch/stem>
                        The slide goes back to its render. Logged.
   display-list         Read-only: every JPEG in handEditsDir, and every registered cleaned JPEG, as
@@ -222,6 +225,7 @@ async function main(): Promise<number> {
       json: { type: 'boolean' },
       'expect-sha': { type: 'string' },
       to: { type: 'string' },
+      through: { type: 'string' },
       replace: { type: 'boolean' },
       'allow-mismatch': { type: 'boolean' },
       'tedography-env': { type: 'string' },
@@ -303,6 +307,7 @@ async function main(): Promise<number> {
       case 'display-history':
       case 'display-restore':
       case 'display-restage':
+      case 'display-dismiss-pending':
       case 'display-list':
       case 'cleanup-accept':
       case 'stage-import':
@@ -1010,7 +1015,7 @@ async function phase4Command(
   command: string,
   argument: string | undefined,
   argument2: string | undefined,
-  values: { to?: string; note?: string; work?: string[]; 'remove-work'?: string[]; 'skip-work'?: string[]; check?: boolean; json?: boolean; 'expect-sha'?: string; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
+  values: { through?: string; to?: string; note?: string; work?: string[]; 'remove-work'?: string[]; 'skip-work'?: string[]; check?: boolean; json?: boolean; 'expect-sha'?: string; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
 ): Promise<number> {
   const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
   try {
@@ -1150,6 +1155,25 @@ async function phase4Command(
             : `${r.slide.name}: ${r.ok ? `staged with its ${r.currentDisplay.kind} display, ${r.currentDisplay.path}\nManifest: ${r.stage!.manifest}` : `not staged:\n${r.problems.map((p) => `  - ${p}`).join('\n')}`}\n`
         );
         return r.ok ? 0 : 1;
+      }
+      case 'display-dismiss-pending': {
+        if (!argument) throw new DisplayError('Usage: display-dismiss-pending <batch/stem> [--through <ISO time>] [--json]');
+        let r: DismissPendingResult;
+        try {
+          r = dismissPending(db, folders, { slide: argument, through: values.through });
+        } catch (error) {
+          if (values.json && error instanceof DisplayError) {
+            process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+            return 1;
+          }
+          throw error;
+        }
+        process.stdout.write(
+          values.json
+            ? `${JSON.stringify({ ok: true, ...r }, null, 2)}\n`
+            : `${r.slide.name}: ${r.dismissed.length ? `dismissed ${r.dismissed.length} changed file(s) through ${r.through}` : 'nothing to dismiss'}.${r.pending.length ? ` Still pending: ${r.pending.map((f) => f.path).join(', ')}` : ''}\n`
+        );
+        return 0;
       }
       case 'display-unregister': {
         if (!argument) throw new DisplayError('Usage: display-unregister <batch/stem>');

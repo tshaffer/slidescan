@@ -271,6 +271,7 @@ Run these from `~/src/slidescan` as `pnpm inventory <command>`. Claude normally 
 | `display-update <batch/stem> [jpg]` | Check a finished hand edit (`--check`), then register it and stage just that slide in one step (editing workflow). `--check` also lists files changed since the display was registered |
 | `display-history <batch/stem>` | Read-only: every display the slide has had (registered JPEGs and the render), with notes and whether each file is still there |
 | `display-restore <batch/stem> --to <render \| path>` | Go back to an earlier display: checked, backed up, registered (or unregistered for the render) and staged |
+| `display-dismiss-pending <batch/stem>` | "Edit in progress" was a false alarm (say, Photoshop re-saved an unchanged PSD): files changed so far count as no edit; a later change shows again. Tedography's **Dismiss** link |
 | `display-restage <batch/stem>` | Stage just this slide with its current display, registering nothing (to retry an import) |
 | `display-register` / `display-list` | Register or list hand-edited displays (editing workflow) |
 | `raw-edit <batch/stem>` | Make a working ARW with a Camera Raw sidecar for hand editing (editing workflow) |

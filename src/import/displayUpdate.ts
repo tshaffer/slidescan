@@ -60,13 +60,52 @@ export function pendingFiles(folders: DisplayFolders, slide: Slide, since: strin
   const files: Array<PendingFile & { ms: number }> = [];
   for (const c of jpegCandidates(folders, slide)) files.push({ path: c.path, kind: 'jpeg', modified: c.modified, ms: Date.parse(c.modified) });
   for (const w of findWorkingFiles(folders, slide)) {
-    const ms = fs.statSync(w).mtimeMs;
+    const ms = Math.floor(fs.statSync(w).mtimeMs); // whole ms, as recorded in ISO times
     files.push({ path: w, kind: 'work', modified: new Date(ms).toISOString(), ms });
   }
   return files
     .filter((f) => f.ms > after && f.path !== display)
     .sort((a, b) => b.ms - a.ms)
     .map(({ path: p, kind, modified: m }) => ({ path: p, kind, modified: m }));
+}
+
+/** When the slide's files last counted as no edit: its registration, or a later dismissal. */
+export function pendingSince(db: Db, captureId: string, registeredAt: string | null): string | null {
+  const d = oneRow<{ through: string }>(db, 'SELECT through FROM pending_dismissals WHERE capture_id = ?', captureId);
+  if (!d) return registeredAt;
+  if (!registeredAt) return d.through;
+  return Date.parse(d.through) > Date.parse(registeredAt) ? d.through : registeredAt;
+}
+
+export interface DismissPendingResult {
+  slide: Slide;
+  dismissed: PendingFile[];
+  through: string | null;
+  /** Still pending: changed after `through`. */
+  pending: PendingFile[];
+}
+
+/**
+ * "Edit in progress" dismissed: the slide's files changed up to `through` (default: the
+ * newest now pending) are recorded as no edit. A file changed after that shows again.
+ */
+export function dismissPending(db: Db, folders: DisplayFolders, options: { slide: string; through?: string }): DismissPendingResult {
+  const slide = findSlide(db, options.slide);
+  const reg = getRegistration(db, slide.captureId);
+  const display = reg ? absolutePathOf(reg, folders) : null;
+  const before = pendingFiles(folders, slide, pendingSince(db, slide.captureId, reg?.registeredAt ?? null), display);
+  if (options.through !== undefined && Number.isNaN(Date.parse(options.through))) throw new DisplayError(`--through: not a time: ${options.through}`);
+  const limit = options.through ?? before[0]?.modified ?? null;
+  const dismissed = limit ? before.filter((f) => Date.parse(f.modified) <= Date.parse(limit)) : [];
+  if (dismissed.length) {
+    const through = dismissed[0]!.modified;
+    db.prepare(
+      `INSERT INTO pending_dismissals (capture_id, through, dismissed_at) VALUES (?, ?, ?)
+       ON CONFLICT(capture_id) DO UPDATE SET through = excluded.through, dismissed_at = excluded.dismissed_at`
+    ).run(slide.captureId, through, new Date().toISOString());
+  }
+  const since = pendingSince(db, slide.captureId, reg?.registeredAt ?? null);
+  return { slide, dismissed, through: dismissed[0]?.modified ?? null, pending: pendingFiles(folders, slide, since, display) };
 }
 
 /** Stages just this slide; a manifest-less or failed line is a problem for the caller to report. */
@@ -412,7 +451,7 @@ export async function displayUpdate(db: Db, options: DisplayUpdateOptions): Prom
     warnings,
     work: { recorded, found, removed: [...removeSet], skipped: [...skipSet], final },
     previous,
-    pending: pendingFiles(folders, slide, current?.registeredAt ?? null, current ? currentDisplay.path : null),
+    pending: pendingFiles(folders, slide, pendingSince(db, slide.captureId, current?.registeredAt ?? null), current ? currentDisplay.path : null),
     renderPath,
     currentDisplay,
     registration,
@@ -442,7 +481,7 @@ export async function displayUpdate(db: Db, options: DisplayUpdateOptions): Prom
   });
   result.registered = r.registration;
   result.currentDisplay = { kind: 'hand', path: absolutePathOf(r.registration, folders), sha256: r.registration.sha256 };
-  result.pending = pendingFiles(folders, slide, r.registration.registeredAt, result.currentDisplay.path);
+  result.pending = pendingFiles(folders, slide, pendingSince(db, slide.captureId, r.registration.registeredAt), result.currentDisplay.path);
   const staged = await stageSlide(db, options, slide, group!);
   result.stage = { manifest: staged.manifest, report: staged.report, slide: staged.slide };
   if (staged.problem) {

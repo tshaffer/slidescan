@@ -10,7 +10,7 @@ import { runFeatures } from '../src/features/run.js';
 import { runRender } from '../src/process/renderRun.js';
 import { applyCull } from '../src/cull/cull.js';
 import { DisplayError, getRegistration, registerHandEdit } from '../src/import/displays.js';
-import { displayUpdate, displayUpdateText, iccDescription, type DisplayUpdateOptions } from '../src/import/displayUpdate.js';
+import { dismissPending, displayUpdate, displayUpdateText, iccDescription, type DisplayUpdateOptions } from '../src/import/displayUpdate.js';
 import { displayHistory, displayRestage, displayRestore } from '../src/import/displayHistory.js';
 import { createSandbox, stem, writePair, type Sandbox } from './helpers.js';
 
@@ -311,6 +311,30 @@ describe('display-update', () => {
     const v2 = await edit('DSC00001-v2.jpg', sharp(renderFile).linear(1.2, -5));
     assert.deepEqual((await update({ check: true })).pending.map((f) => path.basename(f.path)).sort(), ['DSC00001-v2.jpg', 'DSC00001.psd']);
     assert.ok(v2);
+  });
+
+  test('a dismissed edit in progress stays dismissed until a file changes again', async () => {
+    const t = Date.now() / 1000;
+    const v1 = await edit('DSC00001-v1.jpg', undefined, t - 1000);
+    assert.equal((await update({ file: v1 })).ok, true);
+    const psd = touch('DSC00001.psd'); // saved after the registration, but nothing was edited
+    fs.utimesSync(psd, t + 10, t + 10);
+    assert.deepEqual((await update({ check: true })).pending.map((f) => path.basename(f.path)), ['DSC00001.psd']);
+
+    // Dismissing only what was shown: a file changed after that time stays pending.
+    const shown = (await update({ check: true })).pending[0]!.modified;
+    const tif = touch('DSC00001.tif');
+    fs.utimesSync(tif, t + 20, t + 20);
+    const d = dismissPending(sandbox.db, dirs, { slide: S, through: shown });
+    assert.deepEqual(d.dismissed.map((f) => path.basename(f.path)), ['DSC00001.psd']);
+    assert.deepEqual(d.pending.map((f) => path.basename(f.path)), ['DSC00001.tif']);
+    assert.deepEqual(dismissPending(sandbox.db, dirs, { slide: S }).pending, []);
+    assert.deepEqual((await update({ check: true })).pending, []);
+
+    // Saved again later: it's back.
+    fs.utimesSync(psd, t + 30, t + 30);
+    assert.deepEqual((await update({ check: true })).pending.map((f) => path.basename(f.path)), ['DSC00001.psd']);
+    assert.throws(() => dismissPending(sandbox.db, dirs, { slide: S, through: 'yesterday' }), DisplayError);
   });
 
   test('display-history lists every registered version and the render; display-restore goes back to one and stages it', async () => {

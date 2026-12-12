@@ -478,6 +478,14 @@ const migrations: string[] = [
     updated_at TEXT NOT NULL
   );
   CREATE INDEX raw_edit_files_capture ON raw_edit_files(capture_id);
+  `,
+  // "Edit in progress" dismissed: the slide's files changed up to `through` are not an edit.
+  `
+  CREATE TABLE pending_dismissals (
+    capture_id TEXT PRIMARY KEY REFERENCES captures(capture_id),
+    through TEXT NOT NULL,             -- newest file modification time dismissed (ISO)
+    dismissed_at TEXT NOT NULL
+  );
   `
 ];
 
