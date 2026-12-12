@@ -235,11 +235,46 @@ Choose this for serious tonal recovery (especially clipped JPEG highlights), loc
 
 **Do not do this:** overwrite the ARW. RAW adjustments normally live as Lightroom catalog instructions or Camera Raw XMP settings; the *output* is a new JPEG. The plan does not include replacing or modifying the stored ARW itself.
 
+### Using Lightroom Classic instead of Camera Raw and Photoshop
+
+Any slide can be edited in Lightroom Classic. SlideScan only sees the finished JPEG and the working files, so which program you use is up to you, slide by slide. *Lightroom reading SlideScan's sidecar hasn't been tested yet (only Camera Raw 19.0 has); check that the first slide comes in upright and cropped like the render.*
+
+1. **Get the working pair** with `raw-edit`, as in step 1.
+2. **Bring it into Lightroom with Import → Add**, not Copy or Move, from `Slides/Hand Edits/<batch>/work/`. Lightroom reads the sidecar on import. If the photo was already in the catalog before the sidecar was written, use **Metadata → Read Metadata from File**.
+   - Alternative: add the whole `Slides/Hand Edits` folder to the catalog once. After each `raw-edit`, right-click that folder in the Folders panel → **Synchronize Folder** to pick up the new ARW.
+3. **Edit in the Develop module.** For retouching, **Photo → Edit In → Edit in Adobe Photoshop** (⌘E) saves a TIFF or PSD beside the ARW in `work/` and adds it to the catalog.
+4. **Save your Lightroom edits into the sidecar:** **Metadata → Save Metadata to File** (⌘S). Your edits live in the catalog; without this, the `.xmp` recorded as a working file doesn't hold them. Mention the catalog in the registration note.
+5. **Export the finished JPEG** into `Slides/Hand Edits/<batch>/` (or leave it in `work/`; say where when you register it). Step 5's rules apply: a new name for each version, full size, sRGB, upright. An export preset saves retyping:
+   - **Image Format** JPEG, **Quality** 92–100, **Color Space** sRGB;
+   - **Resize to Fit** off, **Output Sharpening** off;
+   - **Metadata** All, no **Watermark**;
+   - **File Naming** starting with the stem, e.g. `DSC02587-LR-v1`.
+6. **Register, stage and import** as in steps 6–9.
+
+**Cautions:**
+
+- **Never import `Slides/Scans` or `Slides/Library` into Lightroom.** With **Catalog Settings → Metadata → Automatically write changes into XMP** on, Lightroom would write sidecars beside the master ARWs or Tedography's copies. Only add files from `Hand Edits/…/work/`.
+- **One editor per slide.** Camera Raw keeps its settings in the `.xmp`; Lightroom keeps them in its catalog. Editing the same slide in both can leave them disagreeing. To move a slide from Camera Raw to Lightroom, Add it (Lightroom reads the sidecar); to move back, save metadata to the file first.
+- **Keep the catalog and its backups.** It holds your Lightroom edits.
+
 ## 5. Workflow B — edit the JPEG, then replace the existing display
 
 Choose this when the JPEG already contains enough usable detail and the job is mainly **dust removal, scratch/pitting repair, minor color/tone adjustments, or Photoshop retouching**. It avoids redeveloping the RAW and re-creating SlideScan's crop and orientation.
 
 No file needs copying first: you open SlideScan's JPEG and immediately save your working file under a new name in `Slides/Hand Edits`.
+
+**How many JPEG saves, and when B is good enough.** You never save JPEG over JPEG while editing: you work in a PSD or TIFF and export the JPEG once (steps 2–3). But the render you start from is already the second JPEG save:
+
+1. the camera's JPEG, written beside the ARW;
+2. SlideScan's render of it, at quality 92 with 4:4:4 color (full color detail);
+3. your finished display.
+
+Workflow A has one JPEG save: it starts from the ARW and exports once. At quality 92 with 4:4:4 color, one extra save is almost always invisible, especially on film grain, so it's rarely the reason to choose. What matters more:
+
+- **Bit depth and range:** B starts from 8-bit pixels, and whatever the camera JPEG clipped in the highlights or crushed in the shadows is gone. A edits 16-bit data straight from the sensor.
+- **Starting point:** B starts with SlideScan's color correction, crop and black-border trim already done. A starts from Adobe's defaults (with SlideScan's crop) and you redo tone and color yourself.
+
+Use B when the render already looks right and the job is retouching: dust, scratches, small tone fixes. Use A for slides you care most about, or any that need real tonal work.
 
 1. **Open the starting JPEG** in Photoshop or another JPEG-capable editor:
    - usually SlideScan's render, `Slides/Processed/<batch>/<stem>.jpg` (already upright, straightened and cropped), e.g. `Slides/Processed/T001/DSC02587.jpg`;
