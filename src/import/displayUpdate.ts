@@ -45,6 +45,54 @@ export interface JpegCandidate {
   modified: string;
 }
 
+export interface PendingFile {
+  path: string;
+  kind: 'jpeg' | 'work';
+  modified: string;
+}
+
+/**
+ * The slide's JPEGs and working files modified after `since` (all of them when since is
+ * null), newest first, leaving out the registered display file itself.
+ */
+export function pendingFiles(folders: DisplayFolders, slide: Slide, since: string | null, display: string | null): PendingFile[] {
+  const after = since ? Date.parse(since) : -Infinity;
+  const files: Array<PendingFile & { ms: number }> = [];
+  for (const c of jpegCandidates(folders, slide)) files.push({ path: c.path, kind: 'jpeg', modified: c.modified, ms: Date.parse(c.modified) });
+  for (const w of findWorkingFiles(folders, slide)) {
+    const ms = fs.statSync(w).mtimeMs;
+    files.push({ path: w, kind: 'work', modified: new Date(ms).toISOString(), ms });
+  }
+  return files
+    .filter((f) => f.ms > after && f.path !== display)
+    .sort((a, b) => b.ms - a.ms)
+    .map(({ path: p, kind, modified: m }) => ({ path: p, kind, modified: m }));
+}
+
+/** Stages just this slide; a manifest-less or failed line is a problem for the caller to report. */
+export async function stageSlide(
+  db: Db,
+  options: Pick<DisplayUpdateOptions, 'sourceRoot' | 'processedDir' | 'cleanedDir' | 'handEditsDir' | 'reportsDir' | 'rootId' | 'rootPath'>,
+  slide: Slide,
+  group: ImportGroup
+): Promise<{ manifest: string | null; report: string; slide: StagedSlide | null; problem: string | null }> {
+  const staged = await stageImport(db, {
+    sourceRoot: options.sourceRoot,
+    processedDir: options.processedDir,
+    cleanedDir: options.cleanedDir,
+    handEditsDir: options.handEditsDir,
+    reportsDir: options.reportsDir,
+    rootId: options.rootId,
+    rootPath: options.rootPath,
+    group,
+    only: [slide.captureId],
+    concurrency: 1
+  });
+  const line = staged.slides.find((s) => s.captureId === slide.captureId) ?? null;
+  const failed = !staged.manifest || line?.action === 'error' || line?.action === 'missing';
+  return { manifest: staged.manifest, report: staged.report, slide: line, problem: failed ? (line?.detail ?? 'no manifest written') : null };
+}
+
 export interface DisplayUpdateOptions extends DisplayFolders {
   sourceRoot: string;
   processedDir: string;
@@ -91,6 +139,11 @@ export interface DisplayUpdateResult {
     final: string[];
   };
   previous: Registration | null;
+  /**
+   * Edit in progress: the slide's JPEGs and working files changed after its current display
+   * was registered (any at all when it still uses its render), newest first.
+   */
+  pending: PendingFile[];
   /** SlideScan's render of the slide, and the display a manifest would use now (the registered file, or the render). */
   renderPath: string;
   currentDisplay: { kind: 'render' | 'cleaned' | 'hand'; path: string; sha256: string };
@@ -230,11 +283,11 @@ async function inspect(file: string, minLongEdge: number): Promise<Inspected> {
   return { checks, warnings, image: { sha256: createHash('sha256').update(buffer).digest('hex'), bytes: buffer.length, width, height }, buffer };
 }
 
-function backupDatabase(db: Db, reportsDir: string, slide: Slide): string {
+export function backupDatabase(db: Db, reportsDir: string, slide: Slide, action = 'display-update'): string {
   const dir = path.join(reportsDir, 'backups');
   fs.mkdirSync(dir, { recursive: true });
   const safe = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, '-');
-  let file = path.join(dir, `inventory-before-display-update-${safe(slide.batch)}-${safe(slide.stem)}-${timestamp()}.sqlite`);
+  let file = path.join(dir, `inventory-before-${action}-${safe(slide.batch)}-${safe(slide.stem)}-${timestamp()}.sqlite`);
   while (fs.existsSync(file)) file = file.replace(/\.sqlite$/, 'x.sqlite');
   db.exec(`VACUUM INTO '${file.replace(/'/g, "''")}'`);
   return file;
@@ -359,6 +412,7 @@ export async function displayUpdate(db: Db, options: DisplayUpdateOptions): Prom
     warnings,
     work: { recorded, found, removed: [...removeSet], skipped: [...skipSet], final },
     previous,
+    pending: pendingFiles(folders, slide, current?.registeredAt ?? null, current ? currentDisplay.path : null),
     renderPath,
     currentDisplay,
     registration,
@@ -388,23 +442,12 @@ export async function displayUpdate(db: Db, options: DisplayUpdateOptions): Prom
   });
   result.registered = r.registration;
   result.currentDisplay = { kind: 'hand', path: absolutePathOf(r.registration, folders), sha256: r.registration.sha256 };
-  const staged = await stageImport(db, {
-    sourceRoot: options.sourceRoot,
-    processedDir: options.processedDir,
-    cleanedDir: options.cleanedDir,
-    handEditsDir: options.handEditsDir,
-    reportsDir: options.reportsDir,
-    rootId: options.rootId,
-    rootPath: options.rootPath,
-    group: group!,
-    only: [slide.captureId],
-    concurrency: 1
-  });
-  const line = staged.slides.find((s) => s.captureId === slide.captureId) ?? null;
-  result.stage = { manifest: staged.manifest, report: staged.report, slide: line };
-  if (!staged.manifest || line?.action === 'error' || line?.action === 'missing') {
+  result.pending = pendingFiles(folders, slide, r.registration.registeredAt, result.currentDisplay.path);
+  const staged = await stageSlide(db, options, slide, group!);
+  result.stage = { manifest: staged.manifest, report: staged.report, slide: staged.slide };
+  if (staged.problem) {
     result.ok = false;
-    result.problems.push(`registered, but not staged: ${line?.detail ?? 'no manifest written'}. Fix that, then run display-update again with the same JPEG (the registration stays as is)`);
+    result.problems.push(`registered, but not staged: ${staged.problem}. Fix that, then run display-update again with the same JPEG (the registration stays as is)`);
   }
   return result;
 }
@@ -432,6 +475,10 @@ export function displayUpdateText(r: DisplayUpdateResult): string {
   );
   lines.push(`Note: ${r.note ?? '(none)'}`);
   lines.push(`Staging: group ${r.group ?? '—'} into root "${r.rootId}", this slide only`);
+  if (r.mode === 'check' && r.pending.length) {
+    lines.push(`\nEdit in progress (changed since the current display was registered):`);
+    for (const f of r.pending) lines.push(`  ${f.path}  (${f.modified})`);
+  }
   if (r.warnings.length) lines.push(`\nWarnings:\n${r.warnings.map((w) => `  - ${w}`).join('\n')}`);
   if (r.problems.length) lines.push(`\n${r.registered ? 'Not finished' : 'Not done'}:\n${r.problems.map((p) => `  - ${p}`).join('\n')}`);
   if (r.backup) lines.push(`\nDatabase backup: ${r.backup}`);

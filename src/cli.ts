@@ -35,6 +35,7 @@ import { IMPORT_GROUPS, stageImport, StageError, stageSummary, type ImportGroup 
 import { importStatus, readTedographyAssets, statusSummary, StatusError, writeStatusReport } from './import/status.js';
 import { prepareRawEdits, RawEditError, rawEditSummary } from './rawEdit/prepare.js';
 import { displayUpdate, displayUpdateText, type DisplayUpdateResult } from './import/displayUpdate.js';
+import { displayHistory, displayHistoryText, displayRestage, displayRestore, displayRestoreText, type DisplayHistory, type DisplayRestoreResult } from './import/displayHistory.js';
 
 const usage = `Slide scan inventory (read-only with respect to source files)
 
@@ -136,7 +137,18 @@ Phase 4 (import into Tedography; never writes to the scans):
                        --note "<text>" (required when replacing a different JPEG); --allow-mismatch (only
                        for the render match, and needs --note); --work / --skip-work / --remove-work <path>
                        (repeatable); --expect-sha <sha256>: refuse if the JPEG changed since it was checked;
-                       --json; --root-id / --dest override importRootId / importRoot.
+                       --json; --root-id / --dest override importRootId / importRoot. With --check it also
+                       lists the slide's files changed since its display was registered (an edit in progress).
+  display-history <batch/stem>
+                       Read-only: every display the slide has had (each registered JPEG and the render),
+                       newest first, with its notes, and whether each file is still there unchanged. --json
+  display-restore <batch/stem> --to <render | path from display-history>
+                       Goes back to an earlier display: checks it, backs up the database, registers it (or,
+                       for the render, unregisters) and stages just this slide. --note "<text>" (a default
+                       naming the version is used otherwise); --expect-sha <sha256>; --check; --json.
+  display-restage <batch/stem>
+                       Stages just this slide with the display it has now, changing no registration (to
+                       retry an import that didn't finish). --json
   display-unregister <batch/stem>
                        The slide goes back to its render. Logged.
   display-list         Read-only: every JPEG in handEditsDir, and every registered cleaned JPEG, as
@@ -209,6 +221,7 @@ async function main(): Promise<number> {
       check: { type: 'boolean' },
       json: { type: 'boolean' },
       'expect-sha': { type: 'string' },
+      to: { type: 'string' },
       replace: { type: 'boolean' },
       'allow-mismatch': { type: 'boolean' },
       'tedography-env': { type: 'string' },
@@ -287,6 +300,9 @@ async function main(): Promise<number> {
       case 'display-register':
       case 'display-update':
       case 'display-unregister':
+      case 'display-history':
+      case 'display-restore':
+      case 'display-restage':
       case 'display-list':
       case 'cleanup-accept':
       case 'stage-import':
@@ -994,7 +1010,7 @@ async function phase4Command(
   command: string,
   argument: string | undefined,
   argument2: string | undefined,
-  values: { note?: string; work?: string[]; 'remove-work'?: string[]; 'skip-work'?: string[]; check?: boolean; json?: boolean; 'expect-sha'?: string; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
+  values: { to?: string; note?: string; work?: string[]; 'remove-work'?: string[]; 'skip-work'?: string[]; check?: boolean; json?: boolean; 'expect-sha'?: string; replace?: boolean; 'allow-mismatch'?: boolean; batch?: string; 'root-id'?: string; dest?: string; group?: string; only?: string; 'only-file'?: string; restore?: string; 'dry-run'?: boolean; quick?: boolean; concurrency?: string; 'tedography-env'?: string; 'tedography-db'?: string }
 ): Promise<number> {
   const folders = { cleanedDir: config.cleanedDir, handEditsDir: config.handEditsDir };
   try {
@@ -1061,6 +1077,79 @@ async function phase4Command(
         }
         process.stdout.write(values.json ? `${JSON.stringify(r, null, 2)}\n` : displayUpdateText(r));
         return r.ok ? 0 : r.registered ? 2 : 1;
+      }
+      case 'display-history': {
+        if (!argument) throw new DisplayError('Usage: display-history <batch/stem> [--json]');
+        let h: DisplayHistory;
+        try {
+          h = displayHistory(db, { ...folders, slide: argument, processedDir: config.processedDir });
+        } catch (error) {
+          if (values.json && error instanceof DisplayError) {
+            process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+            return 1;
+          }
+          throw error;
+        }
+        process.stdout.write(values.json ? `${JSON.stringify(h, null, 2)}\n` : displayHistoryText(h));
+        return 0;
+      }
+      case 'display-restore': {
+        if (!argument || !values.to) throw new DisplayError('Usage: display-restore <batch/stem> --to <render | path from display-history> [--note "..."] [--expect-sha <sha256>] [--check] [--json]');
+        let r: DisplayRestoreResult;
+        try {
+          r = await displayRestore(db, {
+            sourceRoot: config.sourceRoot,
+            processedDir: config.processedDir,
+            cleanedDir: config.cleanedDir,
+            handEditsDir: config.handEditsDir,
+            reportsDir: config.reportsDir,
+            dbPath: config.dbPath,
+            rootId: values['root-id'] ?? config.importRootId,
+            rootPath: path.resolve(values.dest ?? config.importRoot),
+            slide: argument,
+            to: values.to,
+            expectSha: values['expect-sha'],
+            note: values.note ?? null,
+            check: values.check === true
+          });
+        } catch (error) {
+          if (values.json && (error instanceof DisplayError || error instanceof StageError)) {
+            process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+            return 1;
+          }
+          throw error;
+        }
+        process.stdout.write(values.json ? `${JSON.stringify(r, null, 2)}\n` : displayRestoreText(r));
+        return r.ok ? 0 : r.backup ? 2 : 1;
+      }
+      case 'display-restage': {
+        if (!argument) throw new DisplayError('Usage: display-restage <batch/stem> [--json]');
+        let r: Awaited<ReturnType<typeof displayRestage>>;
+        try {
+          r = await displayRestage(db, {
+            sourceRoot: config.sourceRoot,
+            processedDir: config.processedDir,
+            cleanedDir: config.cleanedDir,
+            handEditsDir: config.handEditsDir,
+            reportsDir: config.reportsDir,
+            dbPath: config.dbPath,
+            rootId: values['root-id'] ?? config.importRootId,
+            rootPath: path.resolve(values.dest ?? config.importRoot),
+            slide: argument
+          });
+        } catch (error) {
+          if (values.json && (error instanceof DisplayError || error instanceof StageError)) {
+            process.stdout.write(`${JSON.stringify({ ok: false, problems: [error.message] }, null, 2)}\n`);
+            return 1;
+          }
+          throw error;
+        }
+        process.stdout.write(
+          values.json
+            ? `${JSON.stringify(r, null, 2)}\n`
+            : `${r.slide.name}: ${r.ok ? `staged with its ${r.currentDisplay.kind} display, ${r.currentDisplay.path}\nManifest: ${r.stage!.manifest}` : `not staged:\n${r.problems.map((p) => `  - ${p}`).join('\n')}`}\n`
+        );
+        return r.ok ? 0 : 1;
       }
       case 'display-unregister': {
         if (!argument) throw new DisplayError('Usage: display-unregister <batch/stem>');

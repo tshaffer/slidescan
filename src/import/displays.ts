@@ -348,7 +348,7 @@ export async function registerHandEdit(
   return { ...result, comparison };
 }
 
-function register(db: Db, slide: Slide, next: Omit<Registration, 'captureId' | 'registeredAt'>, replace: boolean): RegisterResult {
+export function register(db: Db, slide: Slide, next: Omit<Registration, 'captureId' | 'registeredAt'>, replace: boolean): RegisterResult {
   const prev = getRegistration(db, slide.captureId);
   const same = prev && prev.kind === next.kind && prev.path === next.path && prev.sha256 === next.sha256;
   if (same && prev.note === next.note && JSON.stringify(prev.work) === JSON.stringify(next.work)) {

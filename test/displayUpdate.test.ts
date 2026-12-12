@@ -11,6 +11,7 @@ import { runRender } from '../src/process/renderRun.js';
 import { applyCull } from '../src/cull/cull.js';
 import { DisplayError, getRegistration, registerHandEdit } from '../src/import/displays.js';
 import { displayUpdate, displayUpdateText, iccDescription, type DisplayUpdateOptions } from '../src/import/displayUpdate.js';
+import { displayHistory, displayRestage, displayRestore } from '../src/import/displayHistory.js';
 import { createSandbox, stem, writePair, type Sandbox } from './helpers.js';
 
 const rect = (w: number, h: number) => [
@@ -295,6 +296,84 @@ describe('display-update', () => {
     assert.deepEqual((await reg(await edit('DSC00001-v3.jpg', sharp(renderFile).linear(0.9, 5)), { work: [tif], removeWork: [xmp] })).registration.work, [psd, tif]);
     await assert.rejects(reg(path.join(hand, 'DSC00001-v3.jpg'), { removeWork: [xmp] }), DisplayError);
     assert.deepEqual(getRegistration(sandbox.db, r.slide.captureId)!.work, [psd, tif]);
+  });
+
+  test('pending lists files changed since the display was registered (all of them while it uses its render)', async () => {
+    const t = Date.now() / 1000;
+    const v1 = await edit('DSC00001-v1.jpg', undefined, t - 1000);
+    const psd = touch('DSC00001.psd');
+    fs.utimesSync(psd, t - 900, t - 900);
+    assert.deepEqual((await update({ check: true })).pending.map((f) => [path.basename(f.path), f.kind]), [['DSC00001.psd', 'work'], ['DSC00001-v1.jpg', 'jpeg']]);
+    const done = await update({ file: v1 });
+    assert.equal(done.ok, true, done.problems.join('\n'));
+    assert.deepEqual(done.pending, []);
+    fs.writeFileSync(psd, 'saved again'); // after the registration
+    const v2 = await edit('DSC00001-v2.jpg', sharp(renderFile).linear(1.2, -5));
+    assert.deepEqual((await update({ check: true })).pending.map((f) => path.basename(f.path)).sort(), ['DSC00001-v2.jpg', 'DSC00001.psd']);
+    assert.ok(v2);
+  });
+
+  test('display-history lists every registered version and the render; display-restore goes back to one and stages it', async () => {
+    sandbox.db.prepare('UPDATE processed_outputs SET output_sha256 = ? WHERE output_path = ?').run(sha(renderFile), path.join('T001', 'DSC00001.jpg'));
+    const psd = touch('DSC00001.psd');
+    const v1 = await edit('DSC00001-v1.jpg');
+    assert.equal((await update({ file: v1, work: [psd] })).ok, true);
+    const v2 = await edit('DSC00001-v2.jpg', sharp(renderFile).linear(1.2, -5));
+    assert.equal((await update({ file: v2, note: 'v2: brighter' })).ok, true);
+
+    let h = displayHistory(sandbox.db, { ...dirs, slide: S, processedDir: dirs.processedDir });
+    assert.deepEqual(h.versions.map((v) => [v.kind, path.basename(v.path), v.current, v.status]), [
+      ['hand', 'DSC00001-v2.jpg', true, 'available'],
+      ['hand', 'DSC00001-v1.jpg', false, 'available'],
+      ['render', 'DSC00001.jpg', false, 'available']
+    ]);
+    assert.equal(h.versions[0]!.note, 'v2: brighter');
+
+    const restore = (to: string, more: { check?: boolean; expectSha?: string; note?: string } = {}) =>
+      displayRestore(sandbox.db, { sourceRoot: sandbox.root, ...dirs, dbPath: '', rootId: 'slides', rootPath: path.join(base, 'lib'), slide: S, to, minLongEdge: 1, ...more });
+
+    // Refusals write nothing.
+    const before = [events(), backups().length, manifests().length];
+    assert.match((await restore(v2)).problems.join('\n'), /already/);
+    assert.match((await restore(path.join(hand, 'nope.jpg'))).problems.join('\n'), /not one of/);
+    assert.match((await restore(v1, { expectSha: 'f'.repeat(64) })).problems.join('\n'), /isn't the version that was shown/);
+    const check = await restore(v1, { check: true });
+    assert.equal(check.ok, true, check.problems.join('\n'));
+    assert.deepEqual([events(), backups().length, manifests().length], before);
+
+    // Back to v1: registered with a default note, working files kept, staged alone.
+    const r1 = await restore(v1, { expectSha: sha(v1) });
+    assert.equal(r1.ok, true, r1.problems.join('\n'));
+    assert.match(r1.note!, /^Restored DSC00001-v1\.jpg \(first registered/);
+    assert.equal(r1.registered!.sha256, sha(v1));
+    assert.deepEqual(r1.registered!.work, [psd]);
+    assert.ok(r1.backup && r1.stage?.manifest);
+    const m1 = JSON.parse(fs.readFileSync(r1.stage!.manifest!, 'utf-8')) as { entries: Array<{ displaySha256: string }> };
+    assert.deepEqual(m1.entries.map((e) => e.displaySha256), [sha(v1)]);
+
+    // Back to the render: unregistered, and the manifest carries the render.
+    const r0 = await restore('render');
+    assert.equal(r0.ok, true, r0.problems.join('\n'));
+    assert.equal(getRegistration(sandbox.db, r0.slide.captureId), null);
+    const m0 = JSON.parse(fs.readFileSync(r0.stage!.manifest!, 'utf-8')) as { entries: Array<{ displaySha256: string }> };
+    assert.deepEqual(m0.entries.map((e) => e.displaySha256), [sha(renderFile)]);
+    assert.match((await restore('render')).problems.join('\n'), /already/);
+
+    // A version whose file changed can't be restored; history says why.
+    fs.writeFileSync(v2, 'not the same');
+    h = displayHistory(sandbox.db, { ...dirs, slide: S, processedDir: dirs.processedDir });
+    assert.equal(h.versions.find((v) => v.path === v2)!.status, 'changed');
+    assert.equal(h.versions.find((v) => v.path === v1)!.note, null); // first registered without a note
+    assert.match((await restore(v2)).problems.join('\n'), /changed since it was registered/);
+    assert.equal(h.events.length, 4);
+
+    // Re-staging takes the current display (the render here) and registers nothing.
+    const n = events();
+    const rs = await displayRestage(sandbox.db, { sourceRoot: sandbox.root, ...dirs, dbPath: '', rootId: 'slides', rootPath: path.join(base, 'lib'), slide: S });
+    assert.equal(rs.ok, true, rs.problems.join('\n'));
+    assert.equal(rs.currentDisplay.kind, 'render');
+    assert.deepEqual((JSON.parse(fs.readFileSync(rs.stage!.manifest!, 'utf-8')) as { entries: Array<{ displaySha256: string }> }).entries.map((e) => e.displaySha256), [sha(renderFile)]);
+    assert.equal(events(), n);
   });
 
   test('iccDescription reads v2 and v4 profile names', async () => {
