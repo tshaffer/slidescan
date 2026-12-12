@@ -28,7 +28,9 @@
 - what the Edit Queue round trip gives a slide;
 - `display-register` now refuses a hand edit that doesn't look made from the slide's render (added after the pilot).
 
-> **Status:** Phase 4 is implemented, and the isolated pilot passed on December 8, 2026. Production setup (§2) still waits for your review of the pilot report and your OK. Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan excludes historical dating and new Tedography features. Camera Raw sidecars for RAW hand editing were added afterward (`raw-edit`, Workflow A).
+> **Status (December 12, 2026):** Phase 4 is implemented and in production use. The isolated pilot passed on December 8, 2026. Production setup (§2) is done: Tedography has the `slides` storage root at `Slides/Library`, and slides are imported into production Tedography from SlideScan manifests. Workflow A (§4) has been completed end to end on T001/DSC02587, with two display replacements on December 11 (step by step in [SlideScan_RAW_Editing_and_Tedography_Display_Replacement.md](SlideScan_RAW_Editing_and_Tedography_Display_Replacement.md) and [RAW_RESTORATION_RUNBOOK.md](RAW_RESTORATION_RUNBOOK.md)). A proposal to run these steps from inside Tedography is in [PROPOSED_INTEGRATED_EDITING.md](PROPOSED_INTEGRATED_EDITING.md); until it's built and tested, this guide is the working procedure.
+>
+> Two behaviors were **not** tested in the pilot and are marked **Not tested in the pilot**. The Phase 4 plan excludes historical dating and new Tedography features. Camera Raw sidecars for RAW hand editing were added afterward (`raw-edit`, Workflow A).
 
 ## 1. The big picture
 
@@ -71,7 +73,7 @@ Each copy goes into `.tedography-display/` beside its ARW, and its hash is check
 
 ## 2. What you will do to import slides
 
-### One-time production setup — after the pilot passes
+### One-time production setup (done)
 
 This step uses no Tedography screens: a configuration line, a restart, your backup check, and SlideScan commands in the terminal.
 
@@ -269,7 +271,7 @@ No file needs copying first: you open SlideScan's JPEG and immediately save your
 2. SlideScan's render of it, at quality 92 with 4:4:4 color (full color detail);
 3. your finished display.
 
-Workflow A has one JPEG save: it starts from the ARW and exports once. At quality 92 with 4:4:4 color, one extra save is almost always invisible, especially on film grain, so it's rarely the reason to choose. What matters more:
+Workflow A has one JPEG save: it starts from the ARW and exports once. At quality 92 with 4:4:4 color, the effect of one extra save is small, though not zero, and usually hard to see on film grain, so it's rarely the deciding reason. What matters more:
 
 - **Bit depth and range:** B starts from 8-bit pixels, and whatever the camera JPEG clipped in the highlights or crushed in the shadows is gone. A edits 16-bit data straight from the sensor.
 - **Starting point:** B starts with SlideScan's color correction, crop and black-border trim already done. A starts from Adobe's defaults (with SlideScan's crop) and you redo tone and color yourself.
